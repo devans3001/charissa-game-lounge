@@ -191,6 +191,12 @@ export interface AuditLog {
   reason?: string;
   timestamp: string;
   businessDate: string;
+  // Dev-only soft hide: archived logs are invisible to ADMIN/ACCOUNTANT,
+  // visible only to DEVELOPER (who can unarchive).
+  archived?: boolean;
+  archivedAt?: string;
+  archivedBy?: string;
+  archivedByName?: string;
 }
 
 export interface CoinAllocation {

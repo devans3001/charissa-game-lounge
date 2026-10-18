@@ -399,6 +399,7 @@ export const api = {
       startDate?: string;
       endDate?: string;
       search?: string;
+      hideArchived?: boolean;
     } = {}) => {
       const query = new URLSearchParams();
       Object.entries(params).forEach(([k, v]) => {
@@ -415,6 +416,11 @@ export const api = {
     clear: () =>
       request<{ success: boolean; count: number }>('/api/audit-logs/clear', {
         method: 'DELETE',
+      }),
+    setArchived: (id: string, archived: boolean = true) =>
+      request<{ log: AuditLog }>(`/api/audit-logs/${id}/archive`, {
+        method: 'PATCH',
+        body: JSON.stringify({ archived }),
       }),
   },
 

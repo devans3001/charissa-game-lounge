@@ -28,7 +28,7 @@ function getTodayLagos(): string {
 
 export function CoinVaultView() {
   const { user } = useAuth();
-  const isAdmin = user?.role === 'ADMIN';
+  const isAdmin = user?.role === 'ADMIN' || user?.role === 'DEVELOPER';
 
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -91,6 +91,22 @@ export function CoinVaultView() {
   const coinGames: Game[] = gamesQuery.data || [];
   const allocations: CoinAllocation[] = allocQuery.data || [];
   const cashiers = cashiersQuery.data || [];
+
+  // Allocation History: newest first by timestamp, each row shows its own
+  // qty allocated + the running total qty after that allocation.
+  // Chronological running total is computed oldest→newest, then displayed
+  // newest-first so the top row carries the grand total.
+  const allocationHistory = React.useMemo(() => {
+    const chronological = [...allocations].sort(
+      (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+    );
+    let running = 0;
+    const withTotals = chronological.map(a => {
+      running += a.initialCoins || 0;
+      return { ...a, runningTotalCoins: running };
+    });
+    return withTotals.reverse(); // newest first for display
+  }, [allocations]);
   const loading =
     balancesQueryIsLoading ||
     compQuery.isLoading ||
@@ -483,8 +499,9 @@ export function CoinVaultView() {
             </div>
           )}
 
-          {/* ADMIN: Allocation history */}
-          {isAdmin && allocations.length > 0 && (
+          {/* ADMIN: Allocation history — sorted newest-first, each line reads
+              qty allocated + total qty after that allocation */}
+          {isAdmin && allocationHistory.length > 0 && (
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5">
               <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-300 mb-3 sm:mb-4 flex items-center gap-2">
                 <History className="w-4 h-4 text-slate-400" />
@@ -493,7 +510,7 @@ export function CoinVaultView() {
 
               {/* Mobile Cards View */}
               <div className="sm:hidden space-y-2.5">
-                {allocations.slice(0, 20).map(a => (
+                {allocationHistory.slice(0, 20).map(a => (
                   <div key={a.id} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2 text-xs">
                     <div className="flex items-start justify-between">
                       <div>
@@ -502,7 +519,10 @@ export function CoinVaultView() {
                       </div>
                       <div className="text-right">
                         <span className="font-mono text-amber-300 font-bold text-sm block">
-                          {a.initialCoins} coins
+                          +{a.initialCoins} coins
+                        </span>
+                        <span className="text-[10px] text-slate-400 font-mono block">
+                          Total: {(a as any).runningTotalCoins} coins
                         </span>
                         <span
                           className={`text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded ${
@@ -532,23 +552,25 @@ export function CoinVaultView() {
 
               {/* Desktop Table View */}
               <div className="hidden sm:block overflow-x-auto">
-                <table className="w-full text-left text-xs min-w-[580px]">
+                <table className="w-full text-left text-xs min-w-[640px]">
                   <thead>
                     <tr className="border-b border-slate-800 text-slate-400">
                       <th className="pb-2 font-semibold">Date & Time (Lagos)</th>
                       <th className="pb-2 font-semibold">Cashier</th>
-                      <th className="pb-2 font-semibold text-right">Coins</th>
+                      <th className="pb-2 font-semibold text-right">Qty Allocated</th>
+                      <th className="pb-2 font-semibold text-right">Total After Allocation</th>
                       <th className="pb-2 font-semibold">Allocated By</th>
                       <th className="pb-2 font-semibold">Status</th>
                       <th className="pb-2 font-semibold text-right">Counted / Diff</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60">
-                    {allocations.slice(0, 20).map(a => (
+                    {allocationHistory.slice(0, 20).map(a => (
                       <tr key={a.id} className="hover:bg-slate-800/40">
                         <td className="py-2.5 text-slate-300 font-mono whitespace-nowrap">{formatLagosDateTime(a.timestamp)}</td>
                         <td className="py-2.5 text-white font-semibold">{a.cashierName}</td>
-                        <td className="py-2.5 text-right font-mono text-amber-300 font-bold">{a.initialCoins}</td>
+                        <td className="py-2.5 text-right font-mono text-amber-300 font-bold">+{a.initialCoins}</td>
+                        <td className="py-2.5 text-right font-mono text-slate-200 font-semibold">{(a as any).runningTotalCoins}</td>
                         <td className="py-2.5 text-slate-400">{a.allocatedByName}</td>
                         <td className="py-2.5">
                           <span

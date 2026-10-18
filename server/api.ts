@@ -3113,9 +3113,18 @@ api.put('/bank-accounts/:slot', authenticate, requireFinancialOrAdmin, async (re
 // voids, coin allocations, bank account edits, etc.) must survive forever
 // so shortage/theft investigations cannot be covered up.
 
-api.get('/audit-logs', authenticate, requireAdminOrDeveloper, async (req, res) => {
+api.get('/audit-logs', authenticate, requireAdminOrDeveloper, async (req: AuthRequest, res) => {
   const db = await readDb();
   let logs = [...db.auditLogs];
+
+  // Archived logs are soft-hidden: only DEVELOPER may see them.
+  // Admins (and accountants) never receive archived rows.
+  const isDev = req.user?.role === 'DEVELOPER';
+  if (!isDev) {
+    logs = logs.filter(l => !(l as any).archived);
+  } else if (req.query.hideArchived === 'true') {
+    logs = logs.filter(l => !(l as any).archived);
+  }
 
   if (req.query.entityType) {
     logs = logs.filter(l => l.entityType === req.query.entityType);
@@ -3163,6 +3172,8 @@ api.get('/audit-logs', authenticate, requireAdminOrDeveloper, async (req, res) =
 });
 
 // Only the DEVELOPER (you) may purge audit history — never an admin.
+// NOTE: bulk-clear UI is currently commented out in AuditLogsView; this
+// endpoint is kept for emergency use.
 api.delete('/audit-logs/clear', authenticate, requireDeveloper, async (req: AuthRequest, res) => {
   const db = await readDb();
   const fsDb = getFirestore();
@@ -3172,6 +3183,31 @@ api.delete('/audit-logs/clear', authenticate, requireDeveloper, async (req: Auth
   db.auditLogs = [];
   await saveDb(db);
   res.json({ success: true, count: snap.docs.length });
+});
+
+// Dev-only per-row archive toggle. Archived rows are hidden from admins
+// (filtered in GET /audit-logs) but remain visible to the developer.
+api.patch('/audit-logs/:id/archive', authenticate, requireDeveloper, async (req: AuthRequest, res) => {
+  const { id } = req.params;
+  const archived = req.body?.archived !== false; // default true (archive); pass false to unarchive
+  const db = await readDb();
+  const log: any = db.auditLogs.find(l => l.id === id);
+  if (!log) {
+    res.status(404).json({ error: 'Audit log record not found.' });
+    return;
+  }
+  log.archived = archived;
+  if (archived) {
+    log.archivedAt = new Date().toISOString();
+    log.archivedBy = req.user!.id;
+    log.archivedByName = req.user!.name;
+  } else {
+    delete log.archivedAt;
+    delete log.archivedBy;
+    delete log.archivedByName;
+  }
+  await saveDb(db);
+  res.json({ log });
 });
 
 // ==========================================

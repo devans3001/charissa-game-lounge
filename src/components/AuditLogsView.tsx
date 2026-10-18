@@ -20,7 +20,11 @@ import {
   X,
   LayoutGrid,
   List,
-  Trash2
+  Archive,
+  ArchiveRestore
+  // NOTE: Trash2 intentionally unused — bulk "Clear All Logs" button is
+  // commented out below; the DELETE /api/audit-logs/clear endpoint remains
+  // for emergency use only.
 } from 'lucide-react';
 import { GameTableSkeleton, GameInlineLoader, GameDataLoadingOverlay } from './game-ui/index.ts';
 
@@ -40,9 +44,12 @@ export function AuditLogsView() {
   const [endDate, setEndDate] = useState<string>('');
 
   const [selectedLog, setSelectedLog] = useState<AuditLog | null>(null);
+  // Bulk clear is disabled (commented out below) — kept for emergency use.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const [showClearConfirm, setShowClearConfirm] = useState<boolean>(false);
   const [successToast, setSuccessToast] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [confirmArchiveLog, setConfirmArchiveLog] = useState<AuditLog | null>(null);
 
   const {
     data,
@@ -59,6 +66,9 @@ export function AuditLogsView() {
   const totalPages = data?.totalPages || 1;
   const error = actionError || (queryError ? ((queryError as any).message || 'Failed to load audit logs') : null);
 
+  // Bulk-clear mutation kept for emergency use but its button is commented
+  // out below. Do not delete — DELETE /api/audit-logs/clear still exists.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const clearMutation = useMutation({
     mutationFn: () => api.auditLogs.clear(),
     onSuccess: (res) => {
@@ -70,6 +80,27 @@ export function AuditLogsView() {
     },
     onError: (err: any) => {
       setActionError(err.message || 'Failed to clear audit logs');
+    },
+  });
+
+  // Dev-only per-row archive / unarchive. Archived rows are hidden from
+  // admins by the server filter — only the developer sees and toggles them.
+  const archiveMutation = useMutation({
+    mutationFn: (vars: { id: string; archived: boolean }) =>
+      api.auditLogs.setArchived(vars.id, vars.archived),
+    onSuccess: (_res, vars) => {
+      queryClient.invalidateQueries({ queryKey: ['auditLogs'] });
+      setConfirmArchiveLog(null);
+      setActionError(null);
+      setSuccessToast(
+        vars.archived
+          ? 'Audit entry archived — hidden from admins.'
+          : 'Audit entry restored — visible to admins again.'
+      );
+      setTimeout(() => setSuccessToast(null), 4500);
+    },
+    onError: (err: any) => {
+      setActionError(err.message || 'Failed to update archive state');
     },
   });
 
@@ -100,7 +131,9 @@ export function AuditLogsView() {
             </div>
           )}
 
-          {/* Delete all audit logs button (developer only — hidden from admins) */}
+          {/* COMMENTED OUT — bulk "Clear All Logs" (developer only).
+              Kept for reference/emergency use; do not delete the clearMutation
+              or DELETE /api/audit-logs/clear endpoint.
           {isDeveloper && (
             <button
               type="button"
@@ -112,6 +145,7 @@ export function AuditLogsView() {
               <span className="hidden sm:inline">Clear All Logs</span>
             </button>
           )}
+          */}
 
           {/* View Toggle */}
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-0.5 flex items-center self-start sm:self-auto">
@@ -254,14 +288,33 @@ export function AuditLogsView() {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setSelectedLog(log)}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {log.archived && (
+                    <span className="text-[9px] font-bold px-1.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-300 flex items-center gap-1">
+                      <Archive className="w-3 h-3" /> ARCHIVED
+                    </span>
+                  )}
+                  {isDeveloper && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmArchiveLog(log)}
+                      title={log.archived ? 'Unarchive — make visible to admins again' : 'Archive — hide this entry from admins'}
+                      className={`p-2 rounded-xl border transition min-h-[38px] min-w-[38px] flex items-center justify-center cursor-pointer ${log.archived
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+                        : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-amber-300 hover:border-amber-500/40'}`}
+                    >
+                      {log.archived ? <ArchiveRestore className="w-4 h-4" /> : <Archive className="w-4 h-4" />}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedLog(log)}
                   className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition min-h-[38px] min-w-[38px] flex items-center justify-center cursor-pointer"
                   title="Inspect log details"
                 >
                   <Eye className="w-4 h-4" />
-                </button>
+                  </button>
+                  </div>
               </div>
 
               <div className="text-xs">
@@ -301,7 +354,7 @@ export function AuditLogsView() {
             </thead>
             <tbody className="divide-y divide-slate-800/80 font-mono">
               {logs.map(log => (
-                <tr key={log.id} className="hover:bg-slate-800/40 transition">
+                <tr key={log.id} className={`hover:bg-slate-800/40 transition ${log.archived ? 'opacity-70' : ''}`}>
                   <td className="py-3 px-4 text-slate-300 whitespace-nowrap">
                     {formatLagosDateTime(log.timestamp)}
                   </td>
@@ -311,6 +364,11 @@ export function AuditLogsView() {
                   </td>
                   <td className="py-3 px-4 whitespace-nowrap">
                     <span className="text-indigo-400 font-semibold">{log.action}</span>
+                    {log.archived && (
+                      <span className="ml-1.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-300 inline-flex items-center gap-1">
+                        <Archive className="w-3 h-3" /> ARCHIVED
+                      </span>
+                    )}
                   </td>
                   <td className="py-3 px-4 whitespace-nowrap text-slate-300">
                     {log.entityType}
@@ -318,7 +376,19 @@ export function AuditLogsView() {
                   <td className="py-3 px-4 font-sans text-slate-300 max-w-xs truncate">
                     {log.reason || (log.newValues ? JSON.stringify(log.newValues) : '—')}
                   </td>
-                  <td className="py-3 px-4 text-right">
+                  <td className="py-3 px-4 text-right whitespace-nowrap">
+                    {isDeveloper && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmArchiveLog(log)}
+                        className={`p-1.5 rounded-lg transition min-w-[34px] min-h-[34px] inline-flex items-center justify-center cursor-pointer mr-1 ${log.archived
+                          ? 'text-emerald-300 hover:bg-emerald-500/20 border border-emerald-500/40'
+                          : 'text-slate-400 hover:text-amber-300 hover:bg-slate-800'}`}
+                        title={log.archived ? 'Unarchive — make visible to admins again' : 'Archive — hide this entry from admins'}
+                      >
+                        {log.archived ? <ArchiveRestore className="w-4 h-4" /> : <Archive className="w-4 h-4" />}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setSelectedLog(log)}
@@ -446,7 +516,8 @@ export function AuditLogsView() {
         </div>
       )}
 
-      {/* Clear All Audit Logs Confirmation Modal (developer only) */}
+      {/* COMMENTED OUT — Clear All Audit Logs modal (developer only).
+          Kept for emergency use; uncomment to re-enable bulk purge.
       {isDeveloper && showClearConfirm && (
         <div onClick={() => setShowClearConfirm(false)} className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div onClick={e => e.stopPropagation()} className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 text-slate-100 shadow-2xl relative">
@@ -460,7 +531,7 @@ export function AuditLogsView() {
 
             <div className="flex items-center gap-3 mb-4">
               <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center shrink-0">
-                <Trash2 className="w-5 h-5" />
+                <Archive className="w-5 h-5" />
               </div>
               <div>
                 <h3 className="text-base font-bold text-white">Delete All Audit Logs?</h3>
@@ -486,20 +557,69 @@ export function AuditLogsView() {
                 onClick={() => clearMutation.mutate()}
                 className="px-4 py-2 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-lg shadow-rose-600/30 cursor-pointer"
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                <Archive className="w-3.5 h-3.5" />
                 {clearMutation.isPending ? 'Deleting...' : 'Yes, Delete All Logs'}
               </button>
             </div>
           </div>
         </div>
       )}
+      */}
 
+      {/* Dev-only per-row Archive / Unarchive confirmation */}
+      {isDeveloper && confirmArchiveLog && (
+        <div onClick={() => setConfirmArchiveLog(null)} className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div onClick={e => e.stopPropagation()} className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 text-slate-100 shadow-2xl relative">
+            <button type="button" onClick={() => setConfirmArchiveLog(null)} className="absolute top-4 right-4 text-slate-400 hover:text-white">
+              <X className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-3 mb-4">
+              <div className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${confirmArchiveLog.archived ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400' : 'bg-amber-500/15 border-amber-500/30 text-amber-400'}`}>
+                {confirmArchiveLog.archived ? <ArchiveRestore className="w-5 h-5" /> : <Archive className="w-5 h-5" />}
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-white">{confirmArchiveLog.archived ? 'Unarchive Audit Entry?' : 'Archive Audit Entry?'}</h3>
+                <p className="text-xs text-slate-400 font-mono">{confirmArchiveLog.action} · {confirmArchiveLog.id}</p>
+              </div>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed bg-slate-950 p-3.5 rounded-xl border border-slate-800 mb-6">
+              {confirmArchiveLog.archived
+                ? 'This entry will become visible to admins again in the audit trail.'
+                : 'Archived entries are hidden from admins — only you (developer) can still see and restore them. The record is NOT deleted.'}
+            </p>
+            <div className="flex justify-end gap-3">
+              <button type="button" onClick={() => setConfirmArchiveLog(null)} className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold cursor-pointer">
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={archiveMutation.isPending}
+                onClick={() => archiveMutation.mutate({ id: confirmArchiveLog.id, archived: !confirmArchiveLog.archived })}
+                className={`px-4 py-2 disabled:opacity-50 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${confirmArchiveLog.archived ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-amber-600 hover:bg-amber-500'}`}
+              >
+                {confirmArchiveLog.archived ? <ArchiveRestore className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
+                {archiveMutation.isPending ? 'Saving...' : confirmArchiveLog.archived ? 'Yes, Unarchive' : 'Yes, Archive Entry'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {archiveMutation.isPending && (
+        <GameDataLoadingOverlay
+          label="UPDATING AUDIT ARCHIVE STATE..."
+          sublabel="Toggling developer-only visibility for this audit record..."
+        />
+      )}
+
+      {/* COMMENTED OUT — bulk purge overlay (paired with the modal above).
       {clearMutation.isPending && (
         <GameDataLoadingOverlay
           label="PURGING SECURITY AUDIT MATRIX..."
           sublabel="Deleting immutable audit records from persistent Firestore storage..."
         />
       )}
+      */}
     </div>
   );
 }
