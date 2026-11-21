@@ -37,6 +37,7 @@ import {
   CoinAllocation,
   CoinCompensation,
   CashierCoinBalance,
+  CoinDrawerOverride,
   BankAccount,
   PaymentMethod,
   GameCategory,
@@ -2050,13 +2051,18 @@ api.get('/dashboard/stats', authenticate, async (req: AuthRequest, res) => {
   // Coins in the lounge drawer are kept in one place physically and carry over day to day.
   // If no new allocations were made on the selected date (e.g. today after yesterday's allocation),
   // carry forward the active pool so the dashboard displays real physical accountability.
+  // Whenever viewing current/live drawer state (endDate >= todayLagos) or when an active
+  // developer drawer override exists, always reflect activePool.remainingCoins.
   const displayAllocated = totalAllocatedCoins > 0 ? totalAllocatedCoins : activePool.totalAllocated;
   const displaySold = totalAllocatedCoins > 0 ? totalSoldCoins : activePool.totalSold;
   const displayVoidedLost = totalAllocatedCoins > 0 ? totalVoidedLostCoins : activePool.totalVoidedLost;
   const displayCompensated = totalAllocatedCoins > 0 ? totalCompensatedCoins : activePool.totalCompensated;
-  const displayRemaining = totalAllocatedCoins > 0
-    ? totalAllocatedCoins - totalSoldCoins - totalVoidedLostCoins - totalCompensatedCoins
-    : activePool.remainingCoins;
+  const isCurrentOrOverridden = endDate >= todayLagos || activePool.isOverridden;
+  const displayRemaining = isCurrentOrOverridden
+    ? activePool.remainingCoins
+    : totalAllocatedCoins > 0
+      ? totalAllocatedCoins - totalSoldCoins - totalVoidedLostCoins - totalCompensatedCoins
+      : activePool.remainingCoins;
 
   // Check reconciliation status for today
   const todayRec = db.reconciliations.find(r => r.businessDate === todayLagos);
@@ -2625,6 +2631,9 @@ function computeActiveCoinPool(db: Db): {
   totalCompensated: number;
   remainingCoins: number;
   activeAllocations: CoinAllocation[];
+  isOverridden: boolean;
+  override: CoinDrawerOverride | null;
+  calculatedRemainingBeforeOverride: number;
 } {
   const activeAllocations = db.coinAllocations.filter(a => a.status === 'ACTIVE');
   const totalAllocated = activeAllocations.reduce((s, a) => s + a.initialCoins, 0);
@@ -2672,15 +2681,73 @@ function computeActiveCoinPool(db: Db): {
     totalCompensated += c.coinsIssued;
   }
 
-  const remainingCoins = Math.max(0, totalAllocated - totalSold - totalVoidedLost - totalCompensated);
+  const normalRemaining = Math.max(0, totalAllocated - totalSold - totalVoidedLost - totalCompensated);
+
+  // Developer manual drawer override: anchors remaining coins at override.setAt.
+  // Any subsequent allocations, sales, voided-lost coins, or compensations after
+  // override.setAt adjust dynamically from the overridden figure.
+  const activeOverride = db.appSettings?.coinDrawerOverride ?? null;
+  if (activeOverride && typeof activeOverride.coins === 'number' && Number.isFinite(activeOverride.coins)) {
+    const overrideTime = new Date(activeOverride.setAt).getTime();
+    if (Number.isFinite(overrideTime)) {
+      const allocsAfter = activeAllocations
+        .filter(a => new Date(a.timestamp).getTime() > overrideTime)
+        .reduce((s, a) => s + a.initialCoins, 0);
+
+      let soldAfter = 0;
+      let voidedReturnedAfter = 0;
+      let voidedLostAfter = 0;
+      for (const t of db.transactions) {
+        const tTime = new Date(t.timestamp).getTime();
+        if (tTime <= overrideTime) continue;
+        const coins = countCoinsInTxn(t);
+        if (coins <= 0) continue;
+        if (t.status === 'VOIDED') {
+          if (t.coinsReturnedToDrawer === true) voidedReturnedAfter += coins;
+          else voidedLostAfter += coins;
+        } else {
+          soldAfter += coins;
+        }
+      }
+
+      let compAfter = 0;
+      for (const c of db.coinCompensations) {
+        const cTime = new Date(c.timestamp).getTime();
+        if (cTime <= overrideTime) continue;
+        compAfter += c.coinsIssued;
+      }
+
+      const overriddenRemaining = Math.max(
+        0,
+        activeOverride.coins + allocsAfter - soldAfter - voidedLostAfter - compAfter
+      );
+
+      return {
+        totalAllocated: activeOverride.coins + allocsAfter,
+        totalSold: soldAfter,
+        totalVoidedReturned: voidedReturnedAfter,
+        totalVoidedLost: voidedLostAfter,
+        totalCompensated: compAfter,
+        remainingCoins: overriddenRemaining,
+        activeAllocations,
+        isOverridden: true,
+        override: activeOverride,
+        calculatedRemainingBeforeOverride: normalRemaining,
+      };
+    }
+  }
+
   return {
     totalAllocated,
     totalSold,
     totalVoidedReturned,
     totalVoidedLost,
     totalCompensated,
-    remainingCoins,
+    remainingCoins: normalRemaining,
     activeAllocations,
+    isOverridden: false,
+    override: null,
+    calculatedRemainingBeforeOverride: normalRemaining,
   };
 }
 
@@ -2723,16 +2790,20 @@ function computeCoinBalance(db: Db, cashierId: string, cashierName: string, star
   const personalExpected = allocatedCoins - soldCoins - voidedLostCoins - compensatedCoins;
 
   // For live sales guards and drawer view: physical drawer tokens carry over from activePool.
-  // Both the allocated cashier and other cashiers sharing the counter have access to physical tokens.
-  const expectedRemainingCoins = activePool.remainingCoins > 0
-    ? activePool.remainingCoins
-    : Math.max(0, personalExpected);
+  // When a developer override or shared active pool exists, always use activePool.remainingCoins
+  // (even if 0) so drawer overrides and shared counter depletion stay authoritative.
+  const expectedRemainingCoins =
+    activePool.isOverridden || activePool.activeAllocations.length > 0
+      ? activePool.remainingCoins
+      : Math.max(0, personalExpected);
 
   return {
     cashierId,
     cashierName,
     businessDate,
-    allocatedCoins: allocatedCoins > 0 ? allocatedCoins : activePool.totalAllocated,
+    allocatedCoins: activePool.isOverridden
+      ? activePool.totalAllocated
+      : (allocatedCoins > 0 ? allocatedCoins : activePool.totalAllocated),
     soldCoins,
     voidedCoins: voidedReturnedCoins + voidedLostCoins,
     voidedReturnedCoins,
@@ -2839,9 +2910,123 @@ api.get('/coin-balances', authenticate, async (req: AuthRequest, res) => {
       totalCompensated: activePool.totalCompensated,
       remainingCoins: activePool.remainingCoins,
       activeCount: activePool.activeAllocations.length,
+      isOverridden: activePool.isOverridden,
+      override: activePool.override,
+      calculatedRemainingBeforeOverride: activePool.calculatedRemainingBeforeOverride,
     },
     startDate,
     endDate,
+  });
+});
+
+// DEVELOPER ONLY: Override coins physically remaining in the drawer (e.g. after miscount / balancing issue).
+// Anchors the active pool to the developer-entered count; subsequent sales & allocations adjust from there.
+api.post('/coin-vault/override', authenticate, requireDeveloper, async (req: AuthRequest, res) => {
+  const { coins, reason } = req.body;
+  const parsedCoins = Number(coins);
+
+  if (!Number.isInteger(parsedCoins) || parsedCoins < 0 || parsedCoins > 1_000_000) {
+    res.status(400).json({ error: 'Enter a valid whole number of coins (0 or more).' });
+    return;
+  }
+
+  const db = await readDb();
+  ensureSettings(db);
+  const beforePool = computeActiveCoinPool(db);
+  const previousCoins = beforePool.remainingCoins;
+
+  const now = new Date();
+  const cleanReason = reason && typeof reason === 'string' && reason.trim()
+    ? reason.trim().slice(0, 300)
+    : 'Developer manual drawer balance override';
+
+  const override: CoinDrawerOverride = {
+    coins: parsedCoins,
+    previousCoins,
+    setAt: now.toISOString(),
+    businessDate: getLagosDateString(now),
+    setBy: req.user!.id,
+    setByName: req.user!.name,
+    reason: cleanReason,
+  };
+
+  db.appSettings!.coinDrawerOverride = override;
+  db.appSettings!.updatedBy = req.user!.id;
+  db.appSettings!.updatedByName = req.user!.name;
+  db.appSettings!.updatedAt = now.toISOString();
+  await saveDb(db);
+
+  await addAuditLog(
+    { id: req.user!.id, name: req.user!.name, role: req.user!.role },
+    'COIN_DRAWER_OVERRIDDEN',
+    'COIN_ALLOCATION',
+    'coin_drawer_override',
+    {
+      previousValues: { remainingCoins: previousCoins },
+      newValues: { remainingCoins: parsedCoins },
+      reason: cleanReason,
+    }
+  );
+
+  const updatedPool = computeActiveCoinPool(db);
+  res.json({
+    override,
+    activePool: {
+      totalAllocated: updatedPool.totalAllocated,
+      totalSold: updatedPool.totalSold,
+      totalVoidedLost: updatedPool.totalVoidedLost,
+      totalCompensated: updatedPool.totalCompensated,
+      remainingCoins: updatedPool.remainingCoins,
+      activeCount: updatedPool.activeAllocations.length,
+      isOverridden: updatedPool.isOverridden,
+      override: updatedPool.override,
+      calculatedRemainingBeforeOverride: updatedPool.calculatedRemainingBeforeOverride,
+    },
+  });
+});
+
+// DEVELOPER ONLY: Clear manual coin drawer override and revert to automatic allocation calculation
+api.delete('/coin-vault/override', authenticate, requireDeveloper, async (req: AuthRequest, res) => {
+  const db = await readDb();
+  ensureSettings(db);
+
+  const previousOverride = db.appSettings?.coinDrawerOverride || null;
+  if (!previousOverride) {
+    res.status(400).json({ error: 'No active coin drawer override to clear.' });
+    return;
+  }
+
+  const now = new Date();
+  db.appSettings!.coinDrawerOverride = null;
+  db.appSettings!.updatedBy = req.user!.id;
+  db.appSettings!.updatedByName = req.user!.name;
+  db.appSettings!.updatedAt = now.toISOString();
+  await saveDb(db);
+
+  await addAuditLog(
+    { id: req.user!.id, name: req.user!.name, role: req.user!.role },
+    'COIN_DRAWER_OVERRIDE_CLEARED',
+    'COIN_ALLOCATION',
+    'coin_drawer_override',
+    {
+      previousValues: { remainingCoins: previousOverride.coins, setAt: previousOverride.setAt },
+      reason: 'Developer cleared manual drawer coin override (reverted to automatic calculation)',
+    }
+  );
+
+  const updatedPool = computeActiveCoinPool(db);
+  res.json({
+    activePool: {
+      totalAllocated: updatedPool.totalAllocated,
+      totalSold: updatedPool.totalSold,
+      totalVoidedLost: updatedPool.totalVoidedLost,
+      totalCompensated: updatedPool.totalCompensated,
+      remainingCoins: updatedPool.remainingCoins,
+      activeCount: updatedPool.activeAllocations.length,
+      isOverridden: updatedPool.isOverridden,
+      override: updatedPool.override,
+      calculatedRemainingBeforeOverride: updatedPool.calculatedRemainingBeforeOverride,
+    },
   });
 });
 

@@ -11,6 +11,7 @@ import {
   CoinAllocation,
   CoinCompensation,
   CashierCoinBalance,
+  CoinDrawerOverride,
   BankAccount,
   AppSettings,
   DashboardStats,
@@ -71,6 +72,9 @@ export interface CoinBalanceResponse {
     totalCompensated: number;
     remainingCoins: number;
     activeCount: number;
+    isOverridden?: boolean;
+    override?: CoinDrawerOverride | null;
+    calculatedRemainingBeforeOverride?: number;
   };
   startDate: string;
   endDate: string;
@@ -480,6 +484,18 @@ export const api = {
           body: JSON.stringify(data),
         }),
     },
+    overrideRemaining: (data: { coins: number; reason?: string }) =>
+      request<{ override: CoinDrawerOverride; activePool: CoinBalanceResponse['activePool'] }>(
+        '/api/coin-vault/override',
+        {
+          method: 'POST',
+          body: JSON.stringify(data),
+        }
+      ),
+    clearOverride: () =>
+      request<{ activePool: CoinBalanceResponse['activePool'] }>('/api/coin-vault/override', {
+        method: 'DELETE',
+      }),
   },
 
   bankAccounts: {

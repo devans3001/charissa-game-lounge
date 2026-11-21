@@ -162,8 +162,11 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
   // Cashiers only ever get their own balance back; admins get every cashier
   const cashierCoinBalance =
     allCoinBalances.find((b: CashierCoinBalance) => b.cashierId === user?.id) ?? null;
-  // Coins physically left in this cashier's float right now (drives guards + low-stock alert)
-  const coinsRemaining = cashierCoinBalance?.expectedRemainingCoins ?? 0;
+  // Coins physically left in the shared drawer float right now (drives guards + low-stock alert)
+  const coinsRemaining =
+    cashierCoinBalance?.expectedRemainingCoins ??
+    coinBalanceQuery.data?.activePool?.remainingCoins ??
+    0;
   // Admin view: the lowest float across every cashier — the one that needs a top-up first
   const lowestCashierFloat =
     allCoinBalances.length > 0

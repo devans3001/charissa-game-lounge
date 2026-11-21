@@ -249,8 +249,19 @@ export interface CashierCoinBalance {
   notes?: string;
 }
 
+export interface CoinDrawerOverride {
+  coins: number;         // Overridden coin figure set by developer
+  previousCoins: number; // Calculated coins remaining before override
+  setAt: string;         // ISO timestamp anchor
+  businessDate: string;  // Lagos YYYY-MM-DD
+  setBy: string;
+  setByName: string;
+  reason?: string;
+}
+
 export interface AppSettings {
   coinPriceKobo: number; // global price of ONE coin (e.g. 50000 = 500 Naira) — applies to ALL coin games
+  coinDrawerOverride?: CoinDrawerOverride | null;
   updatedBy: string;
   updatedByName: string;
   updatedAt: string;

@@ -13,7 +13,9 @@ import {
   AlertTriangle,
   CheckCircle2,
   X,
-  History
+  History,
+  SlidersHorizontal,
+  RotateCcw
 } from 'lucide-react';
 import { GameCardSkeleton, GameTableSkeleton, GameDataLoadingOverlay, GameInlineLoader } from './game-ui/index.ts';
 
@@ -28,7 +30,8 @@ function getTodayLagos(): string {
 
 export function CoinVaultView() {
   const { user } = useAuth();
-  const isAdmin = user?.role === 'ADMIN' || user?.role === 'DEVELOPER';
+  const isDeveloper = user?.role === 'DEVELOPER';
+  const isAdmin = user?.role === 'ADMIN' || isDeveloper;
 
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -55,6 +58,12 @@ export function CoinVaultView() {
   const [compReason, setCompReason] = useState('');
   const [compNotes, setCompNotes] = useState('');
   const [submittingComp, setSubmittingComp] = useState(false);
+
+  // Developer-only drawer coin override modal state
+  const [showOverrideModal, setShowOverrideModal] = useState(false);
+  const [overrideCoinsInput, setOverrideCoinsInput] = useState('');
+  const [overrideReasonInput, setOverrideReasonInput] = useState('');
+  const [submittingOverride, setSubmittingOverride] = useState(false);
 
   const {data: balancesQueryData, error: balancesQueryError, isLoading: balancesQueryIsLoading} = useQuery({
     queryKey: queryKeys.coinBalances(),
@@ -277,6 +286,73 @@ export function CoinVaultView() {
     }
   };
 
+  const overrideMutation = useMutation({
+    mutationFn: (vars: { coins: number; reason?: string }) => api.coins.overrideRemaining(vars),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['coinBalances'] });
+      queryClient.invalidateQueries({ queryKey: ['coinAllocations'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['settings'] });
+    },
+    onError: (err: any) => setError(err.message || 'Failed to override drawer coins'),
+  });
+
+  const clearOverrideMutation = useMutation({
+    mutationFn: () => api.coins.clearOverride(),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['coinBalances'] });
+      queryClient.invalidateQueries({ queryKey: ['coinAllocations'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['settings'] });
+    },
+    onError: (err: any) => setError(err.message || 'Failed to clear coin override'),
+  });
+
+  const openOverrideModal = () => {
+    setOverrideCoinsInput(activePool ? String(activePool.remainingCoins) : '0');
+    setOverrideReasonInput('');
+    setError(null);
+    setShowOverrideModal(true);
+  };
+
+  const handleOverrideSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = parseInt(overrideCoinsInput, 10);
+    if (!Number.isInteger(parsed) || parsed < 0 || String(parsed) !== overrideCoinsInput.trim()) {
+      setError('Enter a valid whole number of coins (0 or more).');
+      return;
+    }
+    try {
+      setSubmittingOverride(true);
+      setError(null);
+      await overrideMutation.mutateAsync({
+        coins: parsed,
+        reason: overrideReasonInput.trim() || undefined,
+      });
+      showToast(`Drawer coins overridden to ${parsed} coin(s). All cashiers & balances updated.`);
+      setShowOverrideModal(false);
+      setOverrideCoinsInput('');
+      setOverrideReasonInput('');
+    } catch {
+      // surfaced through onError
+    } finally {
+      setSubmittingOverride(false);
+    }
+  };
+
+  const handleClearOverride = async () => {
+    try {
+      setSubmittingOverride(true);
+      setError(null);
+      const res = await clearOverrideMutation.mutateAsync();
+      showToast(`Manual override cleared. Drawer reverted to calculated count (${res.activePool.remainingCoins} coins).`);
+    } catch {
+      // surfaced through onError
+    } finally {
+      setSubmittingOverride(false);
+    }
+  };
+
   const todayStr = getTodayLagos();
   const openAllocationsToday = allocations.filter(a => a.status === 'ACTIVE' && a.businessDate === todayStr);
 
@@ -296,7 +372,18 @@ export function CoinVaultView() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {isDeveloper && (
+            <button
+              type="button"
+              onClick={openOverrideModal}
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-semibold flex items-center gap-2 transition cursor-pointer shadow-sm shadow-indigo-600/30"
+              title="Developer Only: Manually override remaining coins in the physical drawer"
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+              Override Drawer Coins
+            </button>
+          )}
           {isAdmin && (
             <button
               type="button"
@@ -337,28 +424,67 @@ export function CoinVaultView() {
         <div className="p-5 bg-amber-950/30 border border-amber-900/50 rounded-2xl">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-3">
             <div>
-              <h3 className="text-sm font-bold text-amber-200 flex items-center gap-2">
+              <h3 className="text-sm font-bold text-amber-200 flex items-center gap-2 flex-wrap">
                 <Coins className="w-4 h-4 text-amber-400" />
                 Shared Coin Pool (physical drawer)
+                {activePool.isOverridden && (
+                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                    Dev Override Active
+                  </span>
+                )}
               </h3>
               <p className="text-[11px] text-amber-200/60 mt-0.5">
-                All ACTIVE allocations across every day · {activePool.activeCount} open allocation(s) · any cashier can sell from this drawer
+                {activePool.isOverridden && activePool.override
+                  ? `Anchored at ${activePool.override.coins} coins by ${activePool.override.setByName} on ${formatLagosDateTime(activePool.override.setAt)}${activePool.override.reason ? ` · "${activePool.override.reason}"` : ''}`
+                  : `All ACTIVE allocations across every day · ${activePool.activeCount} open allocation(s) · any cashier can sell from this drawer`}
               </p>
             </div>
-            <div className="text-center bg-slate-950 border border-amber-900/40 rounded-xl px-5 py-2">
-              <span className="text-[10px] uppercase tracking-wider text-amber-200/60 block">Remaining in drawer</span>
-              <span className={`text-3xl font-bold font-mono ${activePool.remainingCoins <= 0 ? 'text-red-400' : 'text-amber-300'}`}>
-                {activePool.remainingCoins}
-              </span>
+            <div className="flex items-center gap-2 self-start sm:self-auto">
+              <div className="text-center bg-slate-950 border border-amber-900/40 rounded-xl px-5 py-2">
+                <span className="text-[10px] uppercase tracking-wider text-amber-200/60 block">Remaining in drawer</span>
+                <span className={`text-3xl font-bold font-mono ${activePool.remainingCoins <= 0 ? 'text-red-400' : 'text-amber-300'}`}>
+                  {activePool.remainingCoins}
+                </span>
+              </div>
+              {isDeveloper && (
+                <div className="flex flex-col gap-1.5">
+                  <button
+                    type="button"
+                    onClick={openOverrideModal}
+                    className="px-3 py-1.5 bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-200 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-indigo-400" />
+                    Edit Count
+                  </button>
+                  {activePool.isOverridden && (
+                    <button
+                      type="button"
+                      disabled={submittingOverride}
+                      onClick={handleClearOverride}
+                      title={`Revert to automatic calculation (${activePool.calculatedRemainingBeforeOverride ?? 0} coins)`}
+                      className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3 h-3 text-slate-400" />
+                      Revert ({activePool.calculatedRemainingBeforeOverride ?? 0})
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-            <div className="bg-slate-950/60 rounded-xl px-3 py-2 flex justify-between"><span className="text-slate-400">Allocated</span><span className="font-mono text-slate-200">{activePool.totalAllocated}</span></div>
-            <div className="bg-slate-950/60 rounded-xl px-3 py-2 flex justify-between"><span className="text-slate-400">Sold</span><span className="font-mono text-emerald-400">−{activePool.totalSold}</span></div>
+            <div className="bg-slate-950/60 rounded-xl px-3 py-2 flex justify-between">
+              <span className="text-slate-400">{activePool.isOverridden ? 'Base + New Allocs' : 'Allocated'}</span>
+              <span className="font-mono text-slate-200">{activePool.totalAllocated}</span>
+            </div>
+            <div className="bg-slate-950/60 rounded-xl px-3 py-2 flex justify-between">
+              <span className="text-slate-400">{activePool.isOverridden ? 'Sold (since override)' : 'Sold'}</span>
+              <span className="font-mono text-emerald-400">−{activePool.totalSold}</span>
+            </div>
             <div className="bg-slate-950/60 rounded-xl px-3 py-2 flex justify-between"><span className="text-slate-400">Lost (voided)</span><span className="font-mono text-orange-400">−{activePool.totalVoidedLost}</span></div>
             <div className="bg-slate-950/60 rounded-xl px-3 py-2 flex justify-between"><span className="text-slate-400">Lost coins</span><span className="font-mono text-amber-400">−{activePool.totalCompensated}</span></div>
           </div>
-          {activePool.remainingCoins === 0 && activePool.activeCount === 0 && isAdmin && (
+          {activePool.remainingCoins === 0 && activePool.activeCount === 0 && !activePool.isOverridden && isAdmin && (
             <button
               type="button"
               onClick={() => setShowAllocateModal(true)}
@@ -864,6 +990,75 @@ export function CoinVaultView() {
         </div>
       )}
 
+      {/* ============ DEVELOPER COIN DRAWER OVERRIDE MODAL ============ */}
+      {isDeveloper && showOverrideModal && (
+        <div onClick={() => setShowOverrideModal(false)} className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div onClick={e => e.stopPropagation()} className="bg-slate-900 border border-indigo-500/40 rounded-2xl max-w-md w-full p-6 text-slate-100 shadow-2xl relative">
+            <button type="button" onClick={() => setShowOverrideModal(false)} className="absolute top-4 right-4 text-slate-400 hover:text-white">
+              <X className="w-5 h-5" />
+            </button>
+            <h3 className="text-base font-bold text-white mb-1 flex items-center gap-2">
+              <SlidersHorizontal className="w-5 h-5 text-indigo-400" />
+              Override Coins Left in Drawer
+            </h3>
+            <p className="text-xs text-slate-400 mb-4">
+              Developer-only balance correction. Enter the exact physical coin count currently in the drawer to override the system total. All new sales & allocations after this point will deduct/add from this figure.
+            </p>
+            <div className="mb-4 p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between text-xs">
+              <span className="text-slate-400">Current Drawer Total:</span>
+              <span className="font-mono font-bold text-amber-300 text-sm">
+                {activePool?.remainingCoins ?? 0} coins
+              </span>
+            </div>
+            <form onSubmit={handleOverrideSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Actual Coins Left in Drawer *
+                </label>
+                <input
+                  type="number"
+                  required
+                  min={0}
+                  step={1}
+                  value={overrideCoinsInput}
+                  onChange={e => setOverrideCoinsInput(e.target.value)}
+                  placeholder="e.g. 120"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm text-white font-mono focus:border-indigo-500 outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Reason / Balancing Note (optional)
+                </label>
+                <input
+                  type="text"
+                  value={overrideReasonInput}
+                  onChange={e => setOverrideReasonInput(e.target.value)}
+                  placeholder="e.g. Physical recount after cashier miscount"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-white focus:border-indigo-500 outline-none"
+                />
+              </div>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowOverrideModal(false)}
+                  className="flex-1 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingOverride}
+                  className="flex-1 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition cursor-pointer"
+                >
+                  {submittingOverride ? 'Applying...' : 'Apply Coin Override'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Game-like HUD async operation overlays */}
       {submittingAllocate && (
         <GameDataLoadingOverlay
@@ -881,6 +1076,12 @@ export function CoinVaultView() {
         <GameDataLoadingOverlay
           label="RECORDING LOST COIN INCIDENT..."
           sublabel="Auditing machine outage coin replacement and updating drawer balance..."
+        />
+      )}
+      {submittingOverride && (
+        <GameDataLoadingOverlay
+          label="OVERRIDING COIN DRAWER BALANCE..."
+          sublabel="Anchoring physical coin pool and logging developer adjustment to audit trail..."
         />
       )}
     </div>

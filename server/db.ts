@@ -333,9 +333,24 @@ export async function readDb(): Promise<DbSchema> {
     };
   }
   db.meta = meta;
+  const rawOverride = settingsDocData?.coinDrawerOverride;
+  const coinDrawerOverride =
+    rawOverride && typeof rawOverride.coins === 'number' && typeof rawOverride.setAt === 'string'
+      ? {
+          coins: rawOverride.coins,
+          previousCoins: typeof rawOverride.previousCoins === 'number' ? rawOverride.previousCoins : 0,
+          setAt: rawOverride.setAt,
+          businessDate: rawOverride.businessDate || '',
+          setBy: rawOverride.setBy || 'system',
+          setByName: rawOverride.setByName || 'Developer',
+          reason: rawOverride.reason || undefined,
+        }
+      : null;
+
   db.appSettings = settingsDocData && typeof settingsDocData.coinPriceKobo === 'number'
     ? {
         coinPriceKobo: settingsDocData.coinPriceKobo,
+        coinDrawerOverride,
         updatedBy: settingsDocData.updatedBy || 'system',
         updatedByName: settingsDocData.updatedByName || 'System',
         updatedAt: settingsDocData.updatedAt || new Date().toISOString(),
