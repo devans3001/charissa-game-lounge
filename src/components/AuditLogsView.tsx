@@ -208,11 +208,11 @@ export function AuditLogsView() {
           </button>
         </form>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-800/80 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 pt-2 border-t border-slate-800/80 text-xs">
           <select
             value={entityType}
             onChange={e => { setEntityType(e.target.value); setPage(1); }}
-            className="bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-slate-300 outline-none min-h-[40px] text-xs"
+            className="w-full min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-slate-300 outline-none min-h-[40px] text-xs"
           >
             <option value="">All Entities</option>
             <option value="TRANSACTION">Transactions</option>
@@ -223,21 +223,27 @@ export function AuditLogsView() {
             <option value="SYSTEM">System</option>
           </select>
 
-          <input
-            type="date"
-            value={startDate}
-            onChange={e => { setStartDate(e.target.value); setPage(1); }}
-            className="bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-slate-300 outline-none font-mono min-h-[40px] text-xs"
-            placeholder="From Date"
-          />
+          <div className="flex flex-col gap-1 min-w-0">
+            <label className="sm:hidden text-[10px] font-semibold uppercase tracking-wider text-slate-400">From Date</label>
+            <input
+              type="date"
+              aria-label="From Date"
+              value={startDate}
+              onChange={e => { setStartDate(e.target.value); setPage(1); }}
+              className="w-full min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-slate-300 outline-none font-mono min-h-[40px] text-xs"
+            />
+          </div>
 
-          <input
-            type="date"
-            value={endDate}
-            onChange={e => { setEndDate(e.target.value); setPage(1); }}
-            className="bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-slate-300 outline-none font-mono min-h-[40px] text-xs"
-            placeholder="To Date"
-          />
+          <div className="flex flex-col gap-1 min-w-0">
+            <label className="sm:hidden text-[10px] font-semibold uppercase tracking-wider text-slate-400">To Date</label>
+            <input
+              type="date"
+              aria-label="To Date"
+              value={endDate}
+              onChange={e => { setEndDate(e.target.value); setPage(1); }}
+              className="w-full min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-slate-300 outline-none font-mono min-h-[40px] text-xs"
+            />
+          </div>
 
           <button
             type="button"
@@ -249,7 +255,7 @@ export function AuditLogsView() {
               setEndDate('');
               setPage(1);
             }}
-            className="px-3 py-2 bg-slate-950 border border-slate-800 hover:bg-slate-800 text-slate-400 hover:text-white rounded-xl transition min-h-[40px] text-xs"
+            className="w-full px-3 py-2 bg-slate-950 border border-slate-800 hover:bg-slate-800 text-slate-400 hover:text-white rounded-xl transition min-h-[40px] text-xs"
           >
             Reset Filters
           </button>

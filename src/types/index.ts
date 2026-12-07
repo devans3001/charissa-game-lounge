@@ -324,3 +324,87 @@ export interface DashboardStats {
   };
 }
 
+export interface MonthlySeriesPoint {
+  month: number;
+  monthKey: string;
+  monthLabel: string;
+  revenueKobo: number;
+  transactionCount: number;
+  playsCount: number;
+  cashKobo: number;
+  posKobo: number;
+  transferKobo: number;
+  psRevenueKobo: number;
+  snookerRevenueKobo: number;
+  coinRevenueKobo: number;
+  psPlays: number;
+  snookerPlays: number;
+  coinPlays: number;
+  voidedCount: number;
+  voidedAmountKobo: number;
+  prevMonthDeltaKobo: number | null;
+  prevMonthDeltaPct: number | null;
+}
+
+export interface AnalyticsGameDetail {
+  gameId: string;
+  gameName: string;
+  category: GameCategory;
+  revenueKobo: number;
+  playsCount: number;
+  avgRevenuePerPlayKobo: number;
+  sharePct: number;
+  prevPeriodRevenueKobo: number;
+  prevPeriodPlaysCount: number;
+  revenueDiffKobo: number;
+  revenueDiffPct: number | null;
+}
+
+export interface AnalyticsCategoryDetail {
+  category: GameCategory;
+  revenueKobo: number;
+  playsCount: number;
+  sharePct: number;
+  prevPeriodRevenueKobo: number;
+  diffKobo: number;
+  diffPct: number | null;
+}
+
+export interface DailySeriesPoint {
+  date: string;
+  dayLabel: string;
+  revenueKobo: number;
+  transactionCount: number;
+  playsCount: number;
+}
+
+export interface MonthlyAnalyticsData {
+  selectedYear: number;
+  selectedMonth: number | null;
+  availableYears: number[];
+  monthlySeries: MonthlySeriesPoint[];
+  bestMonth: MonthlySeriesPoint | null;
+  worstActiveMonth: MonthlySeriesPoint | null;
+  bestVsWorstGapKobo: number;
+  selectedSummary: {
+    label: string;
+    previousLabel: string;
+    totalRevenueKobo: number;
+    totalTransactions: number;
+    totalPlays: number;
+    averageTicketKobo: number;
+    voidedCount: number;
+    voidedAmountKobo: number;
+    previousPeriodRevenueKobo: number;
+    revenueDiffKobo: number;
+    revenueDiffPct: number | null;
+    cashKobo: number;
+    posKobo: number;
+    transferKobo: number;
+  };
+  categoryDetails: AnalyticsCategoryDetail[];
+  gameDetails: AnalyticsGameDetail[];
+  dailyTrend: DailySeriesPoint[];
+  insights: string[];
+}
+

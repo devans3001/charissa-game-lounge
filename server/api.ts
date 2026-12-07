@@ -42,6 +42,11 @@ import {
   PaymentMethod,
   GameCategory,
   DashboardStats,
+  MonthlyAnalyticsData,
+  MonthlySeriesPoint,
+  AnalyticsGameDetail,
+  AnalyticsCategoryDetail,
+  DailySeriesPoint,
 } from '../src/types/index.ts';
 
 const api = Router();
@@ -2111,6 +2116,477 @@ api.get('/dashboard/stats', authenticate, async (req: AuthRequest, res) => {
   };
 
   res.json({ stats });
+});
+
+// Detailed Monthly & Game Performance Analytics (Admin, Developer, Accountant only)
+const MONTH_NAMES = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+const FULL_MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+api.get('/analytics/monthly', authenticate, requireFinancialOrAdmin, async (req: AuthRequest, res) => {
+  const db = await readDb();
+  const todayLagos = getLagosDateString(new Date());
+  const currentYear = parseInt(todayLagos.slice(0, 4), 10);
+  const currentMonth = parseInt(todayLagos.slice(5, 7), 10);
+
+  const requestedYear = parseInt(String(req.query.year || currentYear), 10);
+  const selectedYear = Number.isFinite(requestedYear) && requestedYear >= 2020 && requestedYear <= 2100
+    ? requestedYear
+    : currentYear;
+
+  const rawMonth = req.query.month !== undefined ? String(req.query.month).toUpperCase() : String(currentMonth);
+  let selectedMonth: number | null = null;
+  if (rawMonth !== 'ALL') {
+    const parsedMonth = parseInt(rawMonth, 10);
+    if (Number.isFinite(parsedMonth) && parsedMonth >= 1 && parsedMonth <= 12) {
+      selectedMonth = parsedMonth;
+    } else {
+      selectedMonth = currentMonth;
+    }
+  }
+
+  // Available years sorted descending
+  const yearSet = new Set<number>([currentYear, selectedYear]);
+  for (const t of db.transactions) {
+    if (t.businessDate && t.businessDate.length >= 4) {
+      const yr = parseInt(t.businessDate.slice(0, 4), 10);
+      if (Number.isFinite(yr)) yearSet.add(yr);
+    }
+  }
+  const availableYears = Array.from(yearSet).sort((a, b) => b - a);
+
+  const getTxnLines = (t: Transaction) =>
+    Array.isArray(t.items) && t.items.length > 0
+      ? t.items.map(i => ({
+          cat: i.gameCategory,
+          gameId: i.gameId,
+          gameName: i.gameName,
+          amount: i.totalAmountKobo,
+          qty: Math.max(1, i.quantity || 1),
+        }))
+      : [
+          {
+            cat: t.gameCategory,
+            gameId: t.gameId,
+            gameName: t.gameName,
+            amount: t.totalAmountKobo,
+            qty: Math.max(1, t.quantity || 1),
+          },
+        ];
+
+  interface BucketAgg {
+    revenueKobo: number;
+    transactionCount: number;
+    playsCount: number;
+    cashKobo: number;
+    posKobo: number;
+    transferKobo: number;
+    psRevenueKobo: number;
+    snookerRevenueKobo: number;
+    coinRevenueKobo: number;
+    psPlays: number;
+    snookerPlays: number;
+    coinPlays: number;
+    voidedCount: number;
+    voidedAmountKobo: number;
+    games: Record<string, { gameName: string; category: GameCategory; revenueKobo: number; playsCount: number }>;
+  }
+
+  const createEmptyBucket = (): BucketAgg => ({
+    revenueKobo: 0,
+    transactionCount: 0,
+    playsCount: 0,
+    cashKobo: 0,
+    posKobo: 0,
+    transferKobo: 0,
+    psRevenueKobo: 0,
+    snookerRevenueKobo: 0,
+    coinRevenueKobo: 0,
+    psPlays: 0,
+    snookerPlays: 0,
+    coinPlays: 0,
+    voidedCount: 0,
+    voidedAmountKobo: 0,
+    games: {},
+  });
+
+  const addTxnToBucket = (bucket: BucketAgg, t: Transaction) => {
+    if (t.status === 'VOIDED') {
+      bucket.voidedCount += 1;
+      bucket.voidedAmountKobo += t.totalAmountKobo;
+      return;
+    }
+
+    bucket.revenueKobo += t.totalAmountKobo;
+    bucket.transactionCount += 1;
+
+    if (t.paymentMethod === 'CASH') bucket.cashKobo += t.totalAmountKobo;
+    else if (t.paymentMethod === 'POS') bucket.posKobo += t.totalAmountKobo;
+    else if (t.paymentMethod === 'BANK_TRANSFER') bucket.transferKobo += t.totalAmountKobo;
+
+    for (const line of getTxnLines(t)) {
+      bucket.playsCount += line.qty;
+      if (line.cat === 'PS_GAME') {
+        bucket.psRevenueKobo += line.amount;
+        bucket.psPlays += line.qty;
+      } else if (line.cat === 'SNOOKER') {
+        bucket.snookerRevenueKobo += line.amount;
+        bucket.snookerPlays += line.qty;
+      } else if (line.cat === 'COIN_GAME') {
+        bucket.coinRevenueKobo += line.amount;
+        bucket.coinPlays += line.qty;
+      }
+
+      if (!bucket.games[line.gameId]) {
+        bucket.games[line.gameId] = {
+          gameName: line.gameName,
+          category: line.cat,
+          revenueKobo: 0,
+          playsCount: 0,
+        };
+      }
+      bucket.games[line.gameId].revenueKobo += line.amount;
+      bucket.games[line.gameId].playsCount += line.qty;
+    }
+  };
+
+  // Aggregate 12 months for selectedYear + prior year Dec (and full prior year if comparing full year)
+  const monthBuckets: BucketAgg[] = Array.from({ length: 12 }, () => createEmptyBucket());
+  const prevDecKey = `${selectedYear - 1}-12`;
+  const prevYearBucket = createEmptyBucket();
+  const prevDecBucket = createEmptyBucket();
+
+  const selectedYearPrefix = `${selectedYear}-`;
+  const prevYearPrefix = `${selectedYear - 1}-`;
+
+  for (const t of db.transactions) {
+    if (!t.businessDate || t.businessDate.length < 7) continue;
+    const monthKey = t.businessDate.slice(0, 7);
+
+    if (t.businessDate.startsWith(selectedYearPrefix)) {
+      const mIdx = parseInt(t.businessDate.slice(5, 7), 10) - 1;
+      if (mIdx >= 0 && mIdx < 12) {
+        addTxnToBucket(monthBuckets[mIdx], t);
+      }
+    } else if (t.businessDate.startsWith(prevYearPrefix)) {
+      addTxnToBucket(prevYearBucket, t);
+      if (monthKey === prevDecKey) {
+        addTxnToBucket(prevDecBucket, t);
+      }
+    }
+  }
+
+  const monthlySeries: MonthlySeriesPoint[] = monthBuckets.map((b, idx) => {
+    const monthNum = idx + 1;
+    const prevBucket = idx === 0 ? prevDecBucket : monthBuckets[idx - 1];
+    const hasComparisonBaseline =
+      prevBucket.revenueKobo > 0 || prevBucket.transactionCount > 0;
+
+    let prevMonthDeltaKobo: number | null = null;
+    let prevMonthDeltaPct: number | null = null;
+
+    if (hasComparisonBaseline && (b.revenueKobo > 0 || b.transactionCount > 0)) {
+      prevMonthDeltaKobo = b.revenueKobo - prevBucket.revenueKobo;
+      prevMonthDeltaPct =
+        prevBucket.revenueKobo > 0
+          ? Number((((b.revenueKobo - prevBucket.revenueKobo) / prevBucket.revenueKobo) * 100).toFixed(1))
+          : null;
+    } else if (hasComparisonBaseline && idx > 0) {
+      // Compare drop to 0 when previous month had sales in the same year
+      prevMonthDeltaKobo = b.revenueKobo - prevBucket.revenueKobo;
+      prevMonthDeltaPct =
+        prevBucket.revenueKobo > 0 ? -100 : null;
+    }
+
+    return {
+      month: monthNum,
+      monthKey: `${selectedYear}-${String(monthNum).padStart(2, '0')}`,
+      monthLabel: MONTH_NAMES[idx],
+      revenueKobo: b.revenueKobo,
+      transactionCount: b.transactionCount,
+      playsCount: b.playsCount,
+      cashKobo: b.cashKobo,
+      posKobo: b.posKobo,
+      transferKobo: b.transferKobo,
+      psRevenueKobo: b.psRevenueKobo,
+      snookerRevenueKobo: b.snookerRevenueKobo,
+      coinRevenueKobo: b.coinRevenueKobo,
+      psPlays: b.psPlays,
+      snookerPlays: b.snookerPlays,
+      coinPlays: b.coinPlays,
+      voidedCount: b.voidedCount,
+      voidedAmountKobo: b.voidedAmountKobo,
+      prevMonthDeltaKobo,
+      prevMonthDeltaPct,
+    };
+  });
+
+  const activeMonths = monthlySeries.filter(m => m.revenueKobo > 0 || m.transactionCount > 0);
+  let bestMonth: MonthlySeriesPoint | null = null;
+  let worstActiveMonth: MonthlySeriesPoint | null = null;
+
+  for (const m of activeMonths) {
+    if (!bestMonth || m.revenueKobo > bestMonth.revenueKobo) {
+      bestMonth = m;
+    }
+    if (!worstActiveMonth || m.revenueKobo < worstActiveMonth.revenueKobo) {
+      worstActiveMonth = m;
+    }
+  }
+
+  const bestVsWorstGapKobo =
+    bestMonth && worstActiveMonth
+      ? Math.max(0, bestMonth.revenueKobo - worstActiveMonth.revenueKobo)
+      : 0;
+
+  // Determine selected vs comparison period bucket
+  let currentBucket: BucketAgg;
+  let comparisonBucket: BucketAgg;
+  let periodLabel: string;
+  let previousLabel: string;
+
+  if (selectedMonth !== null) {
+    const mIdx = selectedMonth - 1;
+    currentBucket = monthBuckets[mIdx];
+    comparisonBucket = mIdx === 0 ? prevDecBucket : monthBuckets[mIdx - 1];
+    periodLabel = `${FULL_MONTH_NAMES[mIdx]} ${selectedYear}`;
+    previousLabel =
+      mIdx === 0
+        ? `December ${selectedYear - 1}`
+        : `${FULL_MONTH_NAMES[mIdx - 1]} ${selectedYear}`;
+  } else {
+    currentBucket = createEmptyBucket();
+    for (const t of db.transactions) {
+      if (t.businessDate?.startsWith(selectedYearPrefix)) {
+        addTxnToBucket(currentBucket, t);
+      }
+    }
+    comparisonBucket = prevYearBucket;
+    periodLabel = `Full Year ${selectedYear}`;
+    previousLabel = `Full Year ${selectedYear - 1}`;
+  }
+
+  const revenueDiffKobo = currentBucket.revenueKobo - comparisonBucket.revenueKobo;
+  const revenueDiffPct =
+    comparisonBucket.revenueKobo > 0
+      ? Number(((revenueDiffKobo / comparisonBucket.revenueKobo) * 100).toFixed(1))
+      : null;
+
+  const averageTicketKobo =
+    currentBucket.transactionCount > 0
+      ? Math.round(currentBucket.revenueKobo / currentBucket.transactionCount)
+      : 0;
+
+  const categoriesOrder: GameCategory[] = ['PS_GAME', 'SNOOKER', 'COIN_GAME'];
+  const categoryDetails: AnalyticsCategoryDetail[] = categoriesOrder.map(cat => {
+    const rev =
+      cat === 'PS_GAME'
+        ? currentBucket.psRevenueKobo
+        : cat === 'SNOOKER'
+        ? currentBucket.snookerRevenueKobo
+        : currentBucket.coinRevenueKobo;
+    const plays =
+      cat === 'PS_GAME'
+        ? currentBucket.psPlays
+        : cat === 'SNOOKER'
+        ? currentBucket.snookerPlays
+        : currentBucket.coinPlays;
+    const prevRev =
+      cat === 'PS_GAME'
+        ? comparisonBucket.psRevenueKobo
+        : cat === 'SNOOKER'
+        ? comparisonBucket.snookerRevenueKobo
+        : comparisonBucket.coinRevenueKobo;
+
+    const diffKobo = rev - prevRev;
+    const diffPct = prevRev > 0 ? Number(((diffKobo / prevRev) * 100).toFixed(1)) : null;
+    const sharePct =
+      currentBucket.revenueKobo > 0
+        ? Number(((rev / currentBucket.revenueKobo) * 100).toFixed(1))
+        : 0;
+
+    return {
+      category: cat,
+      revenueKobo: rev,
+      playsCount: plays,
+      sharePct,
+      prevPeriodRevenueKobo: prevRev,
+      diffKobo,
+      diffPct,
+    };
+  });
+
+  // Detailed game breakdown comparing selected period vs comparison period
+  const allGameIds = new Set<string>([
+    ...Object.keys(currentBucket.games),
+    ...Object.keys(comparisonBucket.games),
+  ]);
+
+  const gameDetails: AnalyticsGameDetail[] = Array.from(allGameIds)
+    .map(gameId => {
+      const cur = currentBucket.games[gameId];
+      const prev = comparisonBucket.games[gameId];
+      const catalogGame = db.games.find(g => g.id === gameId);
+
+      const gameName = cur?.gameName || prev?.gameName || catalogGame?.name || 'Unknown Game';
+      const category = cur?.category || prev?.category || catalogGame?.category || 'PS_GAME';
+      const revenueKobo = cur?.revenueKobo || 0;
+      const playsCount = cur?.playsCount || 0;
+      const prevPeriodRevenueKobo = prev?.revenueKobo || 0;
+      const prevPeriodPlaysCount = prev?.playsCount || 0;
+
+      const diffKobo = revenueKobo - prevPeriodRevenueKobo;
+      const diffPct =
+        prevPeriodRevenueKobo > 0
+          ? Number(((diffKobo / prevPeriodRevenueKobo) * 100).toFixed(1))
+          : null;
+      const sharePct =
+        currentBucket.revenueKobo > 0
+          ? Number(((revenueKobo / currentBucket.revenueKobo) * 100).toFixed(1))
+          : 0;
+
+      return {
+        gameId,
+        gameName,
+        category,
+        revenueKobo,
+        playsCount,
+        avgRevenuePerPlayKobo: playsCount > 0 ? Math.round(revenueKobo / playsCount) : 0,
+        sharePct,
+        prevPeriodRevenueKobo,
+        prevPeriodPlaysCount,
+        revenueDiffKobo: diffKobo,
+        revenueDiffPct: diffPct,
+      };
+    })
+    .sort((a, b) => b.revenueKobo - a.revenueKobo || b.prevPeriodRevenueKobo - a.prevPeriodRevenueKobo);
+
+  // Daily breakdown when a specific month is selected
+  let dailyTrend: DailySeriesPoint[] = [];
+  if (selectedMonth !== null) {
+    const daysInMonth = new Date(Date.UTC(selectedYear, selectedMonth, 0)).getUTCDate();
+    const monthPrefix = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}-`;
+    const dailyMap: Record<string, { revenueKobo: number; transactionCount: number; playsCount: number }> = {};
+
+    for (const t of db.transactions) {
+      if (t.status === 'VOIDED' || !t.businessDate?.startsWith(monthPrefix)) continue;
+      if (!dailyMap[t.businessDate]) {
+        dailyMap[t.businessDate] = { revenueKobo: 0, transactionCount: 0, playsCount: 0 };
+      }
+      dailyMap[t.businessDate].revenueKobo += t.totalAmountKobo;
+      dailyMap[t.businessDate].transactionCount += 1;
+      for (const line of getTxnLines(t)) {
+        dailyMap[t.businessDate].playsCount += line.qty;
+      }
+    }
+
+    dailyTrend = Array.from({ length: daysInMonth }, (_, i) => {
+      const dayNum = i + 1;
+      const dateStr = `${monthPrefix}${String(dayNum).padStart(2, '0')}`;
+      const d = dailyMap[dateStr];
+      return {
+        date: dateStr,
+        dayLabel: String(dayNum),
+        revenueKobo: d?.revenueKobo || 0,
+        transactionCount: d?.transactionCount || 0,
+        playsCount: d?.playsCount || 0,
+      };
+    });
+  }
+
+  // Deterministic plain-English insights for management
+  const insights: string[] = [];
+  const formatNairaSimple = (kobo: number) =>
+    `₦${((kobo || 0) / 100).toLocaleString('en-NG', { maximumFractionDigits: 0 })}`;
+
+  if (bestMonth && worstActiveMonth && activeMonths.length >= 2 && bestMonth.month !== worstActiveMonth.month) {
+    const gapPct =
+      bestMonth.revenueKobo > 0
+        ? Math.round((bestVsWorstGapKobo / bestMonth.revenueKobo) * 100)
+        : 0;
+    insights.push(
+      `${FULL_MONTH_NAMES[bestMonth.month - 1]} was the strongest month in ${selectedYear} (${formatNairaSimple(bestMonth.revenueKobo)}), outperforming ${FULL_MONTH_NAMES[worstActiveMonth.month - 1]} (${formatNairaSimple(worstActiveMonth.revenueKobo)}) by ${formatNairaSimple(bestVsWorstGapKobo)} (${gapPct}% gap).`
+    );
+  } else if (bestMonth) {
+    insights.push(
+      `Only ${FULL_MONTH_NAMES[bestMonth.month - 1]} has recorded sales in ${selectedYear} so far (${formatNairaSimple(bestMonth.revenueKobo)} across ${bestMonth.playsCount} plays).`
+    );
+  } else {
+    insights.push(`No completed sales have been recorded for ${selectedYear} yet.`);
+  }
+
+  if (currentBucket.revenueKobo > 0) {
+    const topCategory = [...categoryDetails].sort((a, b) => b.revenueKobo - a.revenueKobo)[0];
+    const catLabel =
+      topCategory.category === 'PS_GAME'
+        ? 'PlayStation'
+        : topCategory.category === 'SNOOKER'
+        ? 'Snooker'
+        : 'Coin Games';
+    insights.push(
+      `${catLabel} led ${periodLabel} revenue at ${formatNairaSimple(topCategory.revenueKobo)} (${topCategory.sharePct}% share across ${topCategory.playsCount} plays).`
+    );
+
+    const topGame = gameDetails.find(g => g.revenueKobo > 0);
+    if (topGame) {
+      insights.push(
+        `Top earning game in ${periodLabel}: ${topGame.gameName} with ${formatNairaSimple(topGame.revenueKobo)} from ${topGame.playsCount} plays.`
+      );
+    }
+
+    if (comparisonBucket.revenueKobo > 0 && revenueDiffPct !== null) {
+      const direction = revenueDiffKobo >= 0 ? 'grew' : 'dropped';
+      insights.push(
+        `Overall revenue ${direction} by ${formatNairaSimple(Math.abs(revenueDiffKobo))} (${revenueDiffPct >= 0 ? '+' : ''}${revenueDiffPct}%) compared to ${previousLabel}.`
+      );
+    }
+
+    const decliningGame = [...gameDetails]
+      .filter(g => g.prevPeriodRevenueKobo > 0 && g.revenueDiffKobo < 0)
+      .sort((a, b) => a.revenueDiffKobo - b.revenueDiffKobo)[0];
+    if (decliningGame) {
+      insights.push(
+        `${decliningGame.gameName} saw the steepest decline vs ${previousLabel} (${formatNairaSimple(Math.abs(decliningGame.revenueDiffKobo))} lower) — worth reviewing pricing, uptime, or promos.`
+      );
+    }
+  }
+
+  const analytics: MonthlyAnalyticsData = {
+    selectedYear,
+    selectedMonth,
+    availableYears,
+    monthlySeries,
+    bestMonth,
+    worstActiveMonth,
+    bestVsWorstGapKobo,
+    selectedSummary: {
+      label: periodLabel,
+      previousLabel,
+      totalRevenueKobo: currentBucket.revenueKobo,
+      totalTransactions: currentBucket.transactionCount,
+      totalPlays: currentBucket.playsCount,
+      averageTicketKobo,
+      voidedCount: currentBucket.voidedCount,
+      voidedAmountKobo: currentBucket.voidedAmountKobo,
+      previousPeriodRevenueKobo: comparisonBucket.revenueKobo,
+      revenueDiffKobo,
+      revenueDiffPct,
+      cashKobo: currentBucket.cashKobo,
+      posKobo: currentBucket.posKobo,
+      transferKobo: currentBucket.transferKobo,
+    },
+    categoryDetails,
+    gameDetails,
+    dailyTrend,
+    insights,
+  };
+
+  res.json({ analytics });
 });
 
 // ==========================================

@@ -1,6 +1,8 @@
 import React, { useEffect } from 'react';
 import { createBrowserRouter, RouterProvider, Outlet, Navigate, useRouteError } from 'react-router';
 import { QueryClientProvider } from '@tanstack/react-query';
+import { ToastContainer } from 'react-toastify';
+import 'react-toastify/dist/ReactToastify.css';
 import { queryClient } from './lib/queryClient.ts';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { LoginView } from './components/LoginView.tsx';
@@ -16,6 +18,7 @@ import { CorrectionRequestsView } from './components/CorrectionRequestsView.tsx'
 import { CoinVaultView } from './components/CoinVaultView.tsx';
 import { BankAccountsView } from './components/BankAccountsView.tsx';
 import { SavedTabsView } from './components/SavedTabsView.tsx';
+import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { GameBootLoadingScreen } from './components/game-ui/index.ts';
 
 // ========== 1. Layout: Shared shell (boot screen + navigation bar + Outlet) ==========
@@ -119,6 +122,14 @@ const router = createBrowserRouter([
         ),
       },
       {
+        path: 'analytics',
+        element: (
+          <RoleGuard allowedRoles={['ADMIN', 'ACCOUNTANT', 'DEVELOPER']}>
+            <AnalyticsView />
+          </RoleGuard>
+        ),
+      },
+      {
         path: 'games',
         element: (
           <RoleGuard allowedRoles={['ADMIN', 'DEVELOPER']}>
@@ -167,9 +178,17 @@ const router = createBrowserRouter([
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      
-        <RouterProvider router={router} />
-      {/* </AuthProvider> */}
+      <RouterProvider router={router} />
+      <ToastContainer
+        position="top-right"
+        autoClose={10000}
+        hideProgressBar={false}
+        newestOnTop
+        closeOnClick
+        pauseOnFocusLoss
+        pauseOnHover
+        theme="dark"
+      />
     </QueryClientProvider>
   );
 }

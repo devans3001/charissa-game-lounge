@@ -203,7 +203,7 @@ export function ReconciliationView() {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
           {loading && (
             <div className="px-2.5 py-1 bg-indigo-950/60 border border-indigo-900/60 rounded-lg text-indigo-300">
               <GameInlineLoader label="AUDITING DRAWER..." variant="pulse" />
@@ -211,20 +211,20 @@ export function ReconciliationView() {
           )}
 
           {/* Quick Date Switcher */}
-          <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5">
-            <Calendar className="w-4 h-4 text-slate-400" />
+          <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 flex-1 sm:flex-none min-w-0 min-h-[40px]">
+            <Calendar className="w-4 h-4 text-slate-400 shrink-0" />
             <input
               type="date"
               value={selectedDate}
               onChange={e => setSelectedDate(e.target.value)}
-              className="bg-transparent text-xs text-white outline-none cursor-pointer font-mono"
+              className="w-full min-w-0 bg-transparent text-xs text-white outline-none cursor-pointer font-mono"
             />
           </div>
 
           <button
             type="button"
             onClick={() => window.print()}
-            className="px-3.5 py-2 rounded-xl border border-slate-800 bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-semibold flex items-center gap-2 transition cursor-pointer"
+            className="px-3.5 py-2 rounded-xl border border-slate-800 bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-semibold flex items-center gap-2 transition cursor-pointer shrink-0 min-h-[40px]"
           >
             <Printer className="w-4 h-4" />
             Print Report

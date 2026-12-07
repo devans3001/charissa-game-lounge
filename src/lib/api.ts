@@ -15,6 +15,7 @@ import {
   BankAccount,
   AppSettings,
   DashboardStats,
+  MonthlyAnalyticsData,
   PaymentMethod,
   GameCategory,
 } from '../types/index.ts';
@@ -334,6 +335,12 @@ export const api = {
       if (params.startDate) query.append('startDate', params.startDate);
       if (params.endDate) query.append('endDate', params.endDate);
       return request<{ stats: DashboardStats }>(`/api/dashboard/stats?${query.toString()}`);
+    },
+    getMonthlyAnalytics: (params: { year?: number; month?: number | 'ALL' } = {}) => {
+      const query = new URLSearchParams();
+      if (params.year) query.append('year', String(params.year));
+      if (params.month !== undefined) query.append('month', String(params.month));
+      return request<{ analytics: MonthlyAnalyticsData }>(`/api/analytics/monthly?${query.toString()}`);
     },
   },
 

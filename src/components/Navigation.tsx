@@ -17,7 +17,8 @@ import {
   KeyRound,
   Coins,
   Landmark,
-  BookmarkCheck
+  BookmarkCheck,
+  BarChart3
 } from 'lucide-react';
 
 // Route paths map to your URL segments
@@ -27,6 +28,7 @@ export type NavPath =
   | '/tabs'
   | '/transactions'
   | '/reconciliation'
+  | '/analytics'
   | '/games'
   | '/cashiers'
   | '/coinvault'
@@ -48,11 +50,13 @@ export function Navigation() {
 
   const role = user?.role;
   const isAdmin = role === 'ADMIN';
+  const canSeeAnalytics = role === 'ADMIN' || role === 'DEVELOPER' || role === 'ACCOUNTANT';
 
   let navItems: NavItem[] = [];
   if (role === 'ADMIN') {
     navItems = [
       { to: '/', label: 'Dashboard', icon: LayoutDashboard },
+      { to: '/analytics', label: 'Game Analytics', icon: BarChart3 },
       { to: '/newsale', label: 'New Sale (POS)', icon: PlusCircle },
       { to: '/tabs', label: 'Saved Tabs (Open)', icon: BookmarkCheck },
       { to: '/transactions', label: 'All Transactions', icon: Receipt },
@@ -73,12 +77,14 @@ export function Navigation() {
       { to: '/audit', label: 'Audit Trail', icon: ShieldCheck },
       { to: '/transactions', label: 'All Transactions', icon: Receipt },
       { to: '/', label: 'System Overview', icon: LayoutDashboard },
+      { to: '/analytics', label: 'Game Analytics', icon: BarChart3 },
       { to: '/newsale', label: 'POS Terminal (Test)', icon: PlusCircle },
       { to: '/tabs', label: 'Saved Tabs', icon: BookmarkCheck },
     ];
   } else if (role === 'ACCOUNTANT') {
     navItems = [
       { to: '/', label: 'Financial Overview', icon: LayoutDashboard },
+      { to: '/analytics', label: 'Game Analytics', icon: BarChart3 },
       { to: '/reconciliation', label: 'Daily Reconciliation', icon: Scale },
       { to: '/transactions', label: 'All Transactions', icon: Receipt },
       { to: '/coinvault', label: 'Coin Vault & Float', icon: Coins },
@@ -165,6 +171,11 @@ export function Navigation() {
           <NavLink to="/" end className={desktopNavClass}>
             Financial Dashboard
           </NavLink>
+          {canSeeAnalytics && (
+            <NavLink to="/analytics" className={desktopNavClass}>
+              Game Analytics
+            </NavLink>
+          )}
           {isAdmin && (
             <NavLink to="/reconciliation" className={desktopNavClass}>
               Daily Reconciliation

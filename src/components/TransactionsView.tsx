@@ -571,7 +571,7 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
           <select
             value={category}
             onChange={e => { setCategory(e.target.value); setPage(1); }}
-            className="bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-slate-300 outline-none min-h-[40px] text-xs"
+            className="w-full min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-slate-300 outline-none min-h-[40px] text-xs"
           >
             <option value="">All Categories</option>
             <option value="PS_GAME">PlayStation</option>
@@ -583,7 +583,7 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
           <select
             value={paymentMethod}
             onChange={e => { setPaymentMethod(e.target.value); setPage(1); }}
-            className="bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-slate-300 outline-none min-h-[40px] text-xs"
+            className="w-full min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-slate-300 outline-none min-h-[40px] text-xs"
           >
             <option value="">All Methods</option>
             <option value="CASH">Cash</option>
@@ -595,7 +595,7 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
           <select
             value={status}
             onChange={e => { setStatus(e.target.value); setPage(1); }}
-            className="bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-slate-300 outline-none min-h-[40px] text-xs"
+            className="w-full min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-slate-300 outline-none min-h-[40px] text-xs"
           >
             <option value="">All Statuses</option>
             <option value="COMPLETED">Active (Completed)</option>
@@ -607,7 +607,7 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
           <select
             value={sort}
             onChange={e => { setSort(e.target.value); setPage(1); }}
-            className="bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-slate-300 outline-none min-h-[40px] text-xs"
+            className="w-full min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-slate-300 outline-none min-h-[40px] text-xs"
           >
             <option value="newest">Newest First</option>
             <option value="oldest">Oldest First</option>
@@ -615,23 +615,30 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
             <option value="amount_asc">Lowest Amount</option>
           </select>
 
-          {/* Start Date */}
-          <input
-            type="date"
-            value={startDate}
-            onChange={e => { setStartDate(e.target.value); setPage(1); }}
-            className="bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-slate-300 outline-none font-mono min-h-[40px] text-xs"
-            placeholder="From Date"
-          />
+          {/* Date Range: stacked cleanly on narrow mobile, side-by-side on sm+ */}
+          <div className="col-span-2 sm:col-span-2 lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
+            <div className="flex flex-col gap-1 min-w-0">
+              <label className="sm:hidden text-[10px] font-semibold uppercase tracking-wider text-slate-400">From Date</label>
+              <input
+                type="date"
+                aria-label="From Date"
+                value={startDate}
+                onChange={e => { setStartDate(e.target.value); setPage(1); }}
+                className="w-full min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-slate-300 outline-none font-mono min-h-[40px] text-xs"
+              />
+            </div>
 
-          {/* End Date */}
-          <input
-            type="date"
-            value={endDate}
-            onChange={e => { setEndDate(e.target.value); setPage(1); }}
-            className="bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-slate-300 outline-none font-mono min-h-[40px] text-xs"
-            placeholder="To Date"
-          />
+            <div className="flex flex-col gap-1 min-w-0">
+              <label className="sm:hidden text-[10px] font-semibold uppercase tracking-wider text-slate-400">To Date</label>
+              <input
+                type="date"
+                aria-label="To Date"
+                value={endDate}
+                onChange={e => { setEndDate(e.target.value); setPage(1); }}
+                className="w-full min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-slate-300 outline-none font-mono min-h-[40px] text-xs"
+              />
+            </div>
+          </div>
         </div>
 
         {activeFiltersCount > 0 && (

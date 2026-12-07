@@ -18,6 +18,8 @@ export const queryClient = new QueryClient({
 export const queryKeys = {
   dashboard: (period: string, startDate?: string, endDate?: string) =>
     ['dashboard', { period, startDate, endDate }] as const,
+  monthlyAnalytics: (year: number, month: number | 'ALL') =>
+    ['monthlyAnalytics', { year, month }] as const,
   transactions: (params: Record<string, any>) =>
     ['transactions', params] as const,
   games: (all?: boolean) => ['games', { all: !!all }] as const,

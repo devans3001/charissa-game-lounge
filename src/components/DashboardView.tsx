@@ -91,7 +91,7 @@ export function DashboardView({
           )}
 
           {/* Period Switcher (Interactive Segmented Tabs) */}
-          <div className="flex items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-xl self-start sm:self-auto">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-xl w-full sm:w-auto">
           <button
             type="button"
             onClick={() => setPeriod('today')}
@@ -155,31 +155,31 @@ export function DashboardView({
       {period === 'custom' && (
         <form
           onSubmit={handleCustomFilterSubmit}
-          className="p-4 bg-slate-900 border border-slate-800 rounded-xl flex flex-wrap items-center gap-3"
+          className="p-4 bg-slate-900 border border-slate-800 rounded-xl grid grid-cols-1 sm:flex sm:flex-wrap sm:items-center gap-3"
         >
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-slate-400">From:</span>
+          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 min-w-0">
+            <span className="text-xs text-slate-400 shrink-0">From:</span>
             <input
               type="date"
               value={customStart}
               onChange={e => setCustomStart(e.target.value)}
-              className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-white"
+              className="w-full sm:w-auto min-w-0 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white font-mono min-h-[40px]"
               required
             />
           </div>
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-slate-400">To:</span>
+          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 min-w-0">
+            <span className="text-xs text-slate-400 shrink-0">To:</span>
             <input
               type="date"
               value={customEnd}
               onChange={e => setCustomEnd(e.target.value)}
-              className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-white"
+              className="w-full sm:w-auto min-w-0 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white font-mono min-h-[40px]"
               required
             />
           </div>
           <button
             type="submit"
-            className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-lg transition cursor-pointer"
+            className="w-full sm:w-auto px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-lg transition cursor-pointer min-h-[40px]"
           >
             Apply Range
           </button>

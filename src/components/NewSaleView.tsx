@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
+import { toast } from 'react-toastify';
 import { Game, PaymentMethod, Transaction, GameCategory, CustomerTab, CashierCoinBalance } from '../types/index.ts';
 import { api } from '../lib/api.ts';
 import { queryClient, queryKeys } from '../lib/queryClient.ts';
@@ -175,6 +176,44 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
       ? allCoinBalances.reduce((min, b) => (b.expectedRemainingCoins < min.expectedRemainingCoins ? b : min))
       : null;
   const lowCoinCount = coinsRemaining > 0 ? coinsRemaining : (lowestCashierFloat?.expectedRemainingCoins ?? 0);
+
+  // Show low-coin stock notification once per load for 10 seconds with animated Toastify progress bar
+  const lowCoinToastFiredRef = useRef(false);
+  useEffect(() => {
+    if (lowCoinToastFiredRef.current || !coinBalanceQuery.isSuccess) return;
+    const isLow =
+      coinsRemaining > 0
+        ? coinsRemaining < 50
+        : allCoinBalances.some(b => b.expectedRemainingCoins < 50) || coinsRemaining <= 0;
+
+    lowCoinToastFiredRef.current = true;
+    if (!isLow) return;
+
+    if (coinsRemaining <= 0) {
+      const msg =
+        lowestCashierFloat && lowestCashierFloat.expectedRemainingCoins <= 0
+          ? 'Out of coins — coin sales are blocked until the admin allocates more coins.'
+          : `Low coin stock: ${lowestCashierFloat?.cashierName ?? 'Drawer'} has only ${lowCoinCount} coins left.`;
+      toast.error(msg, {
+        toastId: 'low-coin-stock-alert',
+        autoClose: 10000,
+        hideProgressBar: false,
+        closeOnClick: true,
+        pauseOnHover: true,
+      });
+    } else {
+      toast.warn(
+        `Low coin stock: ${coinsRemaining} coin${coinsRemaining === 1 ? '' : 's'} left in your float. Ask admin to top up.`,
+        {
+          toastId: 'low-coin-stock-alert',
+          autoClose: 10000,
+          hideProgressBar: false,
+          closeOnClick: true,
+          pauseOnHover: true,
+        }
+      );
+    }
+  }, [coinBalanceQuery.isSuccess, coinsRemaining, allCoinBalances, lowestCashierFloat, lowCoinCount]);
 
   // Global coin price (so the quick coin modal can show a live total)
   const settingsQuery = useQuery({
@@ -632,56 +671,7 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
         </div>
       </div>
 
-      {/* =========================================================================
-          LOW COIN STOCK ALERT — sticky until the admin tops up the float
-         ========================================================================= */}
-      {(coinsRemaining > 0 ? coinsRemaining < 50 : allCoinBalances.some(b => b.expectedRemainingCoins < 50)) && (
-        <div
-          className={`sticky top-2 z-40 rounded-2xl border p-3.5 flex items-center gap-3 shadow-lg backdrop-blur-sm ${
-            coinsRemaining <= 0
-              ? 'bg-red-950/80 border-red-700 text-red-100 shadow-red-950/50'
-              : 'bg-amber-950/75 border-amber-700/70 text-amber-100 shadow-amber-950/50'
-          }`}
-        >
-          <AlertCircle
-            className={`w-5 h-5 shrink-0 ${coinsRemaining <= 0 ? 'text-red-400' : 'text-amber-400'}`}
-          />
-          <div className="flex-1 min-w-0">
-            {coinsRemaining > 0 ? (
-              <>
-                <p className="text-sm font-bold">
-                  {coinsRemaining < 50
-                    ? `Low coin stock: ${coinsRemaining} coins left in your float`
-                    : 'Coin stock healthy'}
-                </p>
-                <p className="text-[11px] opacity-85">
-                  Notify the admin to allocate / top up your coin float. This alert stays until the coins are topped up.
-                </p>
-              </>
-            ) : (
-              <>
-                <p className="text-sm font-bold">
-                  {lowestCashierFloat && lowestCashierFloat.expectedRemainingCoins <= 0
-                    ? 'A cashier is out of coins — coin sales are blocked for them'
-                    : `Low coin stock: ${lowestCashierFloat?.cashierName ?? 'a cashier'} has only ${
-                        lowestCashierFloat?.expectedRemainingCoins ?? 0
-                      } coins left`}
-                </p>
-                <p className="text-[11px] opacity-85">
-                  Allocate more coins in the Coin Vault. This alert stays until the float is topped up.
-                </p>
-              </>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => coinBalanceQuery.refetch()}
-            className="shrink-0 px-3 py-1.5 rounded-lg border border-current text-[11px] font-semibold hover:bg-white/10 transition cursor-pointer"
-          >
-            Refresh
-          </button>
-        </div>
-      )}
+      {/* Low coin stock alert now shows once per load for 10s via React-Toastify */}
 
       {/* =========================================================================
           ACTIVE CUSTOMER TABS STRIP (Open Entries / Up to 20+ Customers at Once)
