@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { Transaction, PaymentMethod, GameCategory, TransactionStatus, CorrectionRequest } from '../types/index.ts';
 import { api } from '../lib/api.ts';
@@ -35,6 +36,12 @@ interface TransactionsViewProps {
 
 export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewProps = {}) {
   const { user } = useAuth();
+  const navigate = useNavigate();
+  const isCashier = user?.role === 'CASHIER';
+  const isManager = user?.role === 'ADMIN' || user?.role === 'DEVELOPER';
+  const canExportCsv = user?.role === 'ADMIN' || user?.role === 'DEVELOPER' || user?.role === 'ACCOUNTANT';
+  const canRaiseFix = user?.role === 'CASHIER' || user?.role === 'DEVELOPER';
+
   const [page, setPage] = useState<number>(1);
   const [error, setError] = useState<string | null>(null);
   const [successToast, setSuccessToast] = useState<string | null>(null);
@@ -80,6 +87,23 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
         : req.status === 'APPROVED'
         ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
         : 'bg-rose-500/15 text-rose-300 border-rose-500/40';
+    const clickableReview = isManager && req.status === 'PENDING';
+    if (clickableReview) {
+      return (
+        <button
+          type="button"
+          onClick={() => {
+            setReviewFixReq(req);
+            setReviewAdminNotes('');
+          }}
+          title={`Click to approve or reject — "${req.reason}"`}
+          className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border flex items-center gap-1 w-fit cursor-pointer hover:brightness-125 transition ${cls}`}
+        >
+          <FileQuestion className="w-3 h-3" />
+          {label}
+        </button>
+      );
+    }
     return (
       <span
         title={`Fix request ${req.status} — "${req.reason}"`}
@@ -116,11 +140,15 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
   const [correctMethod, setCorrectMethod] = useState<PaymentMethod>('CASH');
   const [correctRef, setCorrectRef] = useState<string>('');
 
-  // Cashier Request Correction modal
+  // Request Correction modal (Cashier & Developer)
   const [requestModalTxn, setRequestModalTxn] = useState<Transaction | null>(null);
   const [requestReason, setRequestReason] = useState<string>('');
   const [requestAction, setRequestAction] = useState<'VOID' | 'CHANGE_PAYMENT_METHOD'>('VOID');
   const [requestMethod, setRequestMethod] = useState<PaymentMethod>('POS');
+
+  // Inline Review Fix Request modal (Admin & Developer)
+  const [reviewFixReq, setReviewFixReq] = useState<CorrectionRequest | null>(null);
+  const [reviewAdminNotes, setReviewAdminNotes] = useState<string>('');
 
   // TanStack Queries
   const {
@@ -258,9 +286,31 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
     },
   });
 
+  const reviewFixMutation = useMutation({
+    mutationFn: (vars: { id: string; action: 'APPROVE' | 'REJECT'; notes: string }) =>
+      api.correctionRequests.review(vars.id, vars.action, vars.notes),
+    onSuccess: (_, vars) => {
+      queryClient.invalidateQueries({ queryKey: ['correctionRequests'] });
+      queryClient.invalidateQueries({ queryKey: ['transactions'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['reconciliation'] });
+      queryClient.invalidateQueries({ queryKey: ['coinBalances'] });
+      const receiptNo = reviewFixReq?.receiptNumber || 'transaction';
+      setReviewFixReq(null);
+      setReviewAdminNotes('');
+      showToast(
+        `Fix request for ${receiptNo} was ${vars.action === 'APPROVE' ? 'APPROVED & APPLIED' : 'REJECTED'}.`
+      );
+    },
+    onError: (err: any) => {
+      setError(err.message || 'Failed to review correction request');
+    },
+  });
+
   const voiding = voidMutation.isPending;
   const correcting = correctMutation.isPending;
   const requesting = requestCorrectionMutation.isPending;
+  const reviewingFix = reviewFixMutation.isPending;
 
   useEffect(() => {
     if (!successToast) return;
@@ -392,10 +442,10 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
         <div>
           <h2 className="text-xl font-bold tracking-tight text-white flex items-center gap-2">
             <Receipt className="w-6 h-6 text-indigo-400" />
-            {user?.role === 'ADMIN' ? 'All Transactions Ledger' : 'My Recorded Sales'}
+            {!isCashier ? 'All Transactions Ledger' : 'My Recorded Sales'}
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            {user?.role === 'ADMIN'
+            {!isCashier
               ? 'Complete financial audit log of all games sold across all cashiers'
               : 'Audit history of your personal recorded shift transactions'}
           </p>
@@ -438,7 +488,7 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
             </button>
           </div>
 
-          {user?.role === 'ADMIN' && (
+          {canExportCsv && (
             <button
               type="button"
               onClick={handleExportCsv}
@@ -461,7 +511,9 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
           {pendingFixCount > 0 && (
             <button
               type="button"
-              onClick={() => onNavigateToFixRequests && onNavigateToFixRequests()}
+              onClick={() =>
+                onNavigateToFixRequests ? onNavigateToFixRequests() : navigate('/correction_requests')
+              }
               className="px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 hover:bg-amber-500/20 text-xs font-semibold flex items-center gap-2 transition cursor-pointer min-h-[38px]"
             >
               <Clock3 className="w-4 h-4" />
@@ -604,7 +656,7 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
         <GameTableSkeleton
           rows={8}
           cols={6}
-          title={user?.role === 'ADMIN' ? 'STREAMING ALL-TRANSACTIONS ARCHIVE' : 'STREAMING MY SHIFT LEDGER'}
+          title={!isCashier ? 'STREAMING ALL-TRANSACTIONS ARCHIVE' : 'STREAMING MY SHIFT LEDGER'}
           subtitle="Querying receipt numbers, Lagos timestamps, payment methods, and cashier IDs..."
         />
       ) : (
@@ -708,7 +760,7 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
                     <span>View / Receipt</span>
                   </button>
 
-                  {user?.role === 'ADMIN' && !isVoided && (
+                  {isManager && !isVoided && (
                     <button
                       type="button"
                       onClick={() => {
@@ -724,7 +776,7 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
                     </button>
                   )}
 
-                  {user?.role === 'ADMIN' && !isVoided && (
+                  {isManager && !isVoided && (
                     <button
                       type="button"
                       onClick={() => { setVoidModalTxn(t); setVoidReason(''); setVoidCoinsReturned(null); }}
@@ -735,7 +787,21 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
                     </button>
                   )}
 
-                  {user?.role === 'CASHIER' && !isVoided && (
+                  {isManager && requestsByTxn.get(t.id)?.status === 'PENDING' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReviewFixReq(requestsByTxn.get(t.id)!);
+                        setReviewAdminNotes('');
+                      }}
+                      className="px-3 py-2 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 hover:bg-indigo-500/25 text-xs font-semibold flex items-center gap-1.5 min-h-[40px] cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Review Fix</span>
+                    </button>
+                  )}
+
+                  {canRaiseFix && !isVoided && requestsByTxn.get(t.id)?.status !== 'PENDING' && (
                     <button
                       type="button"
                       onClick={() => {
@@ -851,8 +917,8 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
                         <Eye className="w-4 h-4" />
                       </button>
 
-                      {/* Admin: Void action */}
-                      {user?.role === 'ADMIN' && t.status !== 'VOIDED' && (
+                      {/* Admin & Developer: Void action */}
+                      {isManager && t.status !== 'VOIDED' && (
                         <button
                           type="button"
                           onClick={() => { setVoidModalTxn(t); setVoidReason(''); setVoidCoinsReturned(null); }}
@@ -863,8 +929,8 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
                         </button>
                       )}
 
-                      {/* Admin: Correct payment action */}
-                      {user?.role === 'ADMIN' && t.status !== 'VOIDED' && (
+                      {/* Admin & Developer: Correct payment action */}
+                      {isManager && t.status !== 'VOIDED' && (
                         <button
                           type="button"
                           onClick={() => {
@@ -880,15 +946,31 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
                         </button>
                       )}
 
-                      {/* Cashier: Request Correction */}
-                      {user?.role === 'CASHIER' && t.status !== 'VOIDED' && (
+                      {/* Admin & Developer: Approve / Reject Pending Fix Request */}
+                      {isManager && requestsByTxn.get(t.id)?.status === 'PENDING' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReviewFixReq(requestsByTxn.get(t.id)!);
+                            setReviewAdminNotes('');
+                          }}
+                          title="Approve or reject pending fix request"
+                          className="p-1.5 rounded-lg text-indigo-400 hover:text-indigo-300 hover:bg-indigo-950/40 transition flex items-center gap-1 text-[11px] min-h-[34px] cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Review
+                        </button>
+                      )}
+
+                      {/* Cashier & Developer: Raise Issue / Request Correction */}
+                      {canRaiseFix && t.status !== 'VOIDED' && requestsByTxn.get(t.id)?.status !== 'PENDING' && (
                         <button
                           type="button"
                           onClick={() => {
                             setRequestModalTxn(t);
                             setRequestReason('');
                           }}
-                          title="Flag mistake for admin review"
+                          title="Raise issue / flag fix for review"
                           className="p-1.5 rounded-lg text-amber-400 hover:text-amber-300 hover:bg-amber-950/40 transition flex items-center gap-1 text-[11px] min-h-[34px] cursor-pointer"
                         >
                           <FileQuestion className="w-3.5 h-3.5" />
@@ -1226,17 +1308,17 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
         </div>
       )}
 
-      {/* Cashier Request Correction Modal */}
+      {/* Request Correction Modal (Cashier & Developer) */}
       {requestModalTxn && (
         <div onClick={() => setRequestModalTxn(null)} className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div onClick={e => e.stopPropagation()} className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 text-slate-100 shadow-2xl">
             <div className="flex items-center gap-3 mb-3 text-amber-400">
               <FileQuestion className="w-5 h-5" />
-              <h3 className="font-bold text-white text-base">Request Error Correction</h3>
+              <h3 className="font-bold text-white text-base">Raise Transaction Issue</h3>
             </div>
 
             <p className="text-xs text-slate-300 mb-4">
-              Cashiers cannot directly alter historical sales. Submit an authorized request for the manager to review and correct receipt <span className="font-mono text-white font-semibold">{requestModalTxn.receiptNumber}</span>.
+              Submit an issue ticket for review and approval on receipt <span className="font-mono text-white font-semibold">{requestModalTxn.receiptNumber}</span>.
             </p>
 
             <form onSubmit={handleConfirmRequest} className="space-y-4">
@@ -1273,14 +1355,14 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
 
               <div>
                 <label className="block text-xs font-semibold text-slate-300 mb-1">
-                  Explanation of Mistake *
+                  Explanation of Issue *
                 </label>
                 <textarea
                   required
                   rows={3}
                   value={requestReason}
                   onChange={e => setRequestReason(e.target.value)}
-                  placeholder="Explain exactly what happened so the admin can verify..."
+                  placeholder="Explain the issue clearly so it can be verified and approved..."
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white placeholder-slate-500 focus:border-indigo-500 outline-none"
                 />
               </div>
@@ -1298,10 +1380,99 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
                   disabled={requesting}
                   className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition cursor-pointer"
                 >
-                  {requesting ? 'Submitting...' : 'Send to Admin'}
+                  {requesting ? 'Submitting...' : 'Submit Fix Request'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Inline Review Fix Request Modal (Admin & Developer) */}
+      {reviewFixReq && (
+        <div onClick={() => setReviewFixReq(null)} className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div onClick={e => e.stopPropagation()} className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 text-slate-100 shadow-2xl relative">
+            <button
+              type="button"
+              onClick={() => setReviewFixReq(null)}
+              className="absolute top-4 right-4 text-slate-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <h3 className="text-base font-bold text-white mb-1">Review Fix Request</h3>
+            <p className="text-xs text-slate-400 font-mono mb-4">{reviewFixReq.receiptNumber}</p>
+
+            <div className="p-3 bg-slate-950 border border-slate-800 rounded-xl space-y-2 text-xs mb-4">
+              <div>
+                <span className="text-slate-400">Game / Amount: </span>
+                <span className="font-semibold text-white">
+                  {reviewFixReq.gameName} ({formatNaira(reviewFixReq.amountKobo)})
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-400">Submitted by: </span>
+                <span className="text-white">{reviewFixReq.cashierName}</span>
+              </div>
+              <div>
+                <span className="text-slate-400">Requested: </span>
+                <span className="text-indigo-400 font-semibold">
+                  {reviewFixReq.requestedAction === 'VOID'
+                    ? 'Void Transaction'
+                    : `Change Payment to ${reviewFixReq.proposedPaymentMethod}`}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-400">Reason: </span>
+                <span className="text-slate-200">"{reviewFixReq.reason}"</span>
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Review Notes (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={reviewAdminNotes}
+                  onChange={e => setReviewAdminNotes(e.target.value)}
+                  placeholder="e.g. Verified and approved."
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white placeholder-slate-500 focus:border-indigo-500 outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={reviewingFix}
+                  onClick={() =>
+                    reviewFixMutation.mutate({
+                      id: reviewFixReq.id,
+                      action: 'REJECT',
+                      notes: reviewAdminNotes.trim(),
+                    })
+                  }
+                  className="px-4 py-2 rounded-xl bg-rose-600/20 border border-rose-600/40 hover:bg-rose-600/30 text-rose-300 text-xs font-semibold transition cursor-pointer"
+                >
+                  Reject
+                </button>
+                <button
+                  type="button"
+                  disabled={reviewingFix}
+                  onClick={() =>
+                    reviewFixMutation.mutate({
+                      id: reviewFixReq.id,
+                      action: 'APPROVE',
+                      notes: reviewAdminNotes.trim(),
+                    })
+                  }
+                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition cursor-pointer shadow-lg shadow-emerald-600/25"
+                >
+                  Approve & Apply
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -1322,7 +1493,13 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
       {requesting && (
         <GameDataLoadingOverlay
           label="DISPATCHING FLAG FIX TICKET..."
-          sublabel="Notifying Admin audit queue and tagging transaction..."
+          sublabel="Notifying audit queue and tagging transaction..."
+        />
+      )}
+      {reviewingFix && (
+        <GameDataLoadingOverlay
+          label="COMMITTING AUDIT RESOLUTION..."
+          sublabel="Applying transaction adjustment and signing approval..."
         />
       )}
     </div>

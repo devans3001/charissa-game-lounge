@@ -238,7 +238,7 @@ export const api = {
       return request<{ tabs: CustomerTab[] }>(`/api/tabs?${query.toString()}`);
     },
     create: (data: {
-      customerName: string;
+      customerName?: string;
       phoneNumber?: string;
       stationOrNote?: string;
       items?: Array<{ gameId: string; quantity: number }>;

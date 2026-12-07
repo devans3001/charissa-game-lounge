@@ -610,14 +610,14 @@ api.post('/transactions', authenticate, async (req: AuthRequest, res) => {
     return;
   }
 
-  // Enforce mandatory sender name for bank transfer
-  if (paymentMethod === 'BANK_TRANSFER') {
-    if (!senderName || !senderName.trim()) {
-      res.status(400).json({ error: 'Sender name is required for bank transfer verification.' });
-      return;
-    }
-  }
+  const effectiveCustomerName = customerName && String(customerName).trim()
+    ? String(customerName).trim()
+    : undefined;
+  const effectiveSenderName = senderName && String(senderName).trim()
+    ? String(senderName).trim()
+    : effectiveCustomerName;
 
+  // For bank transfers, fall back to customer name (or receipt walk-in fallback later)
   const db = await readDb();
   ensureSettings(db);
   const coinPriceNow = getCoinPriceKobo(db);
@@ -724,10 +724,15 @@ api.post('/transactions', authenticate, async (req: AuthRequest, res) => {
   const receiptNumber = `GL-${businessDate.replace(/-/g, '')}-${seq}`;
   const transactionId = `txn_${crypto.randomUUID()}`;
 
+  const fallbackCustomerName = effectiveCustomerName || `Walk-in #${seq}`;
+  const finalSenderName = paymentMethod === 'BANK_TRANSFER'
+    ? (effectiveSenderName || fallbackCustomerName)
+    : effectiveSenderName;
+
   const newTxn: Transaction = {
     id: transactionId,
     receiptNumber,
-    customerName: customerName ? customerName.trim() : undefined,
+    customerName: fallbackCustomerName,
     items: transactionItems,
     gameId: summaryGameId,
     gameName: summaryGameName,
@@ -739,7 +744,7 @@ api.post('/transactions', authenticate, async (req: AuthRequest, res) => {
     totalAmountKobo,
     paymentMethod,
     paymentReference: paymentReference ? paymentReference.trim() : undefined,
-    senderName: senderName ? senderName.trim() : undefined,
+    senderName: finalSenderName,
     cashierId: req.user!.id,
     cashierName: req.user!.name,
     status: 'COMPLETED',
@@ -774,14 +779,14 @@ api.post('/transactions', authenticate, async (req: AuthRequest, res) => {
 });
 
 // QUICK COIN SALE — crowd mode: customer pays instantly for N prepaid coins
-// (max 50 per sale), no game named. Deducts N from the cashier's float via
+// (max 100 per sale), no game named. Deducts N from the cashier's float via
 // the standard soldCoins path (coinsRequiredSnapshot = N on a COIN_GAME item).
 api.post('/transactions/quick-coins', authenticate, async (req: AuthRequest, res) => {
   const { coins, paymentMethod, paymentReference, senderName, customerName } = req.body;
 
   const coinCount = parseInt(coins, 10);
-  if (!Number.isFinite(coinCount) || coinCount < 1 || coinCount > 50) {
-    res.status(400).json({ error: 'Coin count must be between 1 and 50 per quick sale.' });
+  if (!Number.isFinite(coinCount) || coinCount < 1 || coinCount > 100) {
+    res.status(400).json({ error: 'Coin count must be between 1 and 100 per quick sale.' });
     return;
   }
 
@@ -791,12 +796,12 @@ api.post('/transactions/quick-coins', authenticate, async (req: AuthRequest, res
     return;
   }
 
-  if (paymentMethod === 'BANK_TRANSFER') {
-    if (!senderName || !senderName.trim()) {
-      res.status(400).json({ error: 'Sender name is required for bank transfer verification.' });
-      return;
-    }
-  }
+  const effectiveCustomerName = customerName && String(customerName).trim()
+    ? String(customerName).trim()
+    : undefined;
+  const effectiveSenderName = senderName && String(senderName).trim()
+    ? String(senderName).trim()
+    : effectiveCustomerName;
 
   const db = await readDb();
   ensureSettings(db);
@@ -839,10 +844,15 @@ api.post('/transactions/quick-coins', authenticate, async (req: AuthRequest, res
     pricePerCoinKoboSnapshot: coinPrice,
   };
 
+  const fallbackCustomerName = effectiveCustomerName || `Walk-in #${seq}`;
+  const finalSenderName = paymentMethod === 'BANK_TRANSFER'
+    ? (effectiveSenderName || fallbackCustomerName)
+    : effectiveSenderName;
+
   const newTxn: Transaction = {
     id: transactionId,
     receiptNumber,
-    customerName: customerName ? customerName.trim() : undefined,
+    customerName: fallbackCustomerName,
     items: [packItem],
     gameId: 'coin_pack',
     gameName: packName,
@@ -854,7 +864,7 @@ api.post('/transactions/quick-coins', authenticate, async (req: AuthRequest, res
     totalAmountKobo,
     paymentMethod,
     paymentReference: paymentReference ? paymentReference.trim() : undefined,
-    senderName: senderName ? senderName.trim() : undefined,
+    senderName: finalSenderName,
     cashierId: req.user!.id,
     cashierName: req.user!.name,
     status: 'COMPLETED',
@@ -1132,6 +1142,11 @@ api.post('/transactions/:id/request-correction', authenticate, async (req: AuthR
     return;
   }
 
+  if (txn.status === 'VOIDED') {
+    res.status(400).json({ error: 'Transaction is already voided.' });
+    return;
+  }
+
   if (req.user!.role === 'CASHIER' && txn.cashierId !== req.user!.id) {
     res.status(403).json({ error: 'You can only request corrections on your own transactions.' });
     return;
@@ -1296,11 +1311,6 @@ api.get('/tabs', authenticate, async (req: AuthRequest, res) => {
 api.post('/tabs', authenticate, async (req: AuthRequest, res) => {
   const { customerName, phoneNumber, stationOrNote, items = [] } = req.body;
 
-  if (!customerName || !customerName.trim()) {
-    res.status(400).json({ error: 'Customer Name or Station Identifier is required.' });
-    return;
-  }
-
   const db = await readDb();
   db.customerTabs = db.customerTabs || [];
   ensureSettings(db);
@@ -1338,11 +1348,14 @@ api.post('/tabs', authenticate, async (req: AuthRequest, res) => {
   const tabSeq = await allocateTabSeq();
   const tabNumber = `TAB-${tabSeq}`;
   const now = new Date().toISOString();
+  const resolvedCustomerName = customerName && String(customerName).trim()
+    ? String(customerName).trim()
+    : `Walk-in #${tabSeq}`;
 
   const newTab: CustomerTab = {
     id: `tab_${crypto.randomUUID()}`,
     tabNumber,
-    customerName: customerName.trim(),
+    customerName: resolvedCustomerName,
     phoneNumber: phoneNumber ? phoneNumber.trim() : undefined,
     stationOrNote: stationOrNote ? stationOrNote.trim() : undefined,
     items: processedItems,
@@ -1521,11 +1534,6 @@ api.post('/tabs/:id/checkout', authenticate, async (req: AuthRequest, res) => {
     return;
   }
 
-  if (paymentMethod === 'BANK_TRANSFER' && (!senderName || !senderName.trim())) {
-    res.status(400).json({ error: 'Sender name is required for bank transfer verification.' });
-    return;
-  }
-
   const db = await readDb();
   db.customerTabs = db.customerTabs || [];
 
@@ -1576,6 +1584,10 @@ api.post('/tabs/:id/checkout', authenticate, async (req: AuthRequest, res) => {
     pricePerCoinKoboSnapshot: i.pricePerCoinKoboSnapshot,
   }));
 
+  const resolvedSenderName = paymentMethod === 'BANK_TRANSFER'
+    ? (senderName && String(senderName).trim() ? String(senderName).trim() : tab.customerName)
+    : (senderName ? String(senderName).trim() : undefined);
+
   const newTxn: Transaction = {
     id: transactionId,
     receiptNumber,
@@ -1591,7 +1603,7 @@ api.post('/tabs/:id/checkout', authenticate, async (req: AuthRequest, res) => {
     totalAmountKobo: tab.totalAmountKobo,
     paymentMethod,
     paymentReference: paymentReference ? paymentReference.trim() : undefined,
-    senderName: senderName ? senderName.trim() : undefined,
+    senderName: resolvedSenderName,
     cashierId: req.user!.id,
     cashierName: req.user!.name,
     status: 'COMPLETED',

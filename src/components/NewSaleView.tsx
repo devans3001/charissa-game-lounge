@@ -77,11 +77,13 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
   // Quick coin sale (crowd mode): prepaid coins with no game named
   const [showQuickCoins, setShowQuickCoins] = useState(false);
   const [quickCoinCount, setQuickCoinCount] = useState('');
+  const [quickCustomerName, setQuickCustomerName] = useState('');
   const [quickSalePending, setQuickSalePending] = useState(false);
   // Quick coin sale has its OWN payment capture so it never mixes with the cart checkout
   const [quickPaymentMethod, setQuickPaymentMethod] = useState<PaymentMethod>('CASH');
   const [quickPaymentReference, setQuickPaymentReference] = useState('');
   const [quickSenderName, setQuickSenderName] = useState('');
+  const [inlineQuickCoinInput, setInlineQuickCoinInput] = useState('');
 
   // Loading & Feedback
   const [savingTab, setSavingTab] = useState(false);
@@ -187,6 +189,12 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
     setTimeout(() => {
       setSuccessToast(null);
     }, 4500);
+  };
+
+  // Auto-generate a clean walk-in customer identifier when cashier leaves name blank
+  const generateWalkInName = () => {
+    const code = Math.floor(1000 + Math.random() * 9000);
+    return `Walk-in #${code}`;
   };
 
   // Grand Total of current customer cart
@@ -306,15 +314,12 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
   });
 
   const handleSaveTab = async () => {
-    if (!customerName.trim()) {
-      setError('Please provide a Customer Name or Station identifier (e.g. "Chinedu", "Station 4 - Tunde").');
-      return;
-    }
-
     if (cartItems.length === 0) {
       setError('Please add at least one game to the customer\'s tab before saving.');
       return;
     }
+
+    const effectiveCustomerName = customerName.trim() || generateWalkInName();
 
     setError(null);
     setSavingTab(true);
@@ -323,7 +328,7 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
       await saveTabMutation.mutateAsync({
         tabId: selectedTabId,
         payload: {
-          customerName: customerName.trim(),
+          customerName: effectiveCustomerName,
           stationOrNote: stationOrNote.trim() || undefined,
           phoneNumber: phoneNumber.trim() || undefined,
           items: cartItems.map(it => ({
@@ -364,9 +369,23 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
   };
 
   // Quick prepaid coin sale (crowd mode) — no game named, instant cash/card after
+  const openQuickCoinsModal = (presetCount?: number) => {
+    setError(null);
+    const activeName = customerName.trim();
+    setQuickCustomerName(activeName);
+    if (quickPaymentMethod === 'BANK_TRANSFER' && !quickSenderName.trim() && activeName) {
+      setQuickSenderName(activeName);
+    }
+    if (presetCount && presetCount > 0) {
+      setQuickCoinCount(String(presetCount));
+    }
+    setShowQuickCoins(true);
+  };
+
   const resetQuickCoins = () => {
     setShowQuickCoins(false);
     setQuickCoinCount('');
+    setQuickCustomerName('');
     setQuickPaymentReference('');
     setQuickSenderName('');
     setQuickSalePending(false);
@@ -374,8 +393,13 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
   };
 
   const quickCoinMutation = useMutation({
-    mutationFn: (vars: { coins: number; paymentMethod: PaymentMethod; paymentReference?: string; senderName?: string }) =>
-      api.transactions.quickCoins(vars),
+    mutationFn: (vars: {
+      coins: number;
+      paymentMethod: PaymentMethod;
+      paymentReference?: string;
+      senderName?: string;
+      customerName?: string;
+    }) => api.transactions.quickCoins(vars),
     onSuccess: (res, vars) => {
       // Refresh everything the sale touched — float, ledger, dashboard, shift strip
       queryClient.invalidateQueries({ queryKey: ['coinBalances'] });
@@ -395,13 +419,8 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
   // Quick prepaid coin sale (crowd mode) — no game named, payment captured inside the modal
   const handleQuickCoinSale = async () => {
     const count = parseInt(quickCoinCount, 10);
-    if (!Number.isFinite(count) || count < 1 || count > 50) {
-      setError('Coin count must be a whole number between 1 and 50.');
-      return;
-    }
-
-    if (quickPaymentMethod === 'BANK_TRANSFER' && !quickSenderName.trim()) {
-      setError('Sender full name is required to verify a bank transfer.');
+    if (!Number.isFinite(count) || count < 1 || count > 100) {
+      setError('Coin count must be a whole number between 1 and 100.');
       return;
     }
 
@@ -415,6 +434,12 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
       return;
     }
 
+    const effectiveCustomer = quickCustomerName.trim() || customerName.trim() || generateWalkInName();
+    const effectiveSender =
+      quickPaymentMethod === 'BANK_TRANSFER'
+        ? (quickSenderName.trim() || effectiveCustomer)
+        : undefined;
+
     setQuickSalePending(true);
     setError(null);
 
@@ -423,7 +448,8 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
         coins: count,
         paymentMethod: quickPaymentMethod,
         paymentReference: quickPaymentReference.trim() || undefined,
-        senderName: quickPaymentMethod === 'BANK_TRANSFER' ? quickSenderName.trim() : undefined,
+        customerName: effectiveCustomer,
+        senderName: effectiveSender,
       });
     } catch {
       // surfaced through onError
@@ -496,16 +522,21 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
       return;
     }
 
-    if (paymentMethod === 'BANK_TRANSFER' && !senderName.trim()) {
-      setError('Customer / Sender Full Name is required to verify Bank Transfer.');
-      return;
+    const effectiveCustomerName = customerName.trim() || generateWalkInName();
+    if (!customerName.trim()) {
+      setCustomerName(effectiveCustomerName);
     }
+
+    const effectiveSenderName =
+      paymentMethod === 'BANK_TRANSFER'
+        ? (senderName.trim() || effectiveCustomerName)
+        : undefined;
 
     setSubmittingPayment(true);
     try {
       await checkoutMutation.mutateAsync({
         tabId: selectedTabId,
-        customerName: customerName.trim() || undefined,
+        customerName: effectiveCustomerName,
         stationOrNote: stationOrNote.trim() || undefined,
         phoneNumber: phoneNumber.trim() || undefined,
         items: cartItems.map(it => ({
@@ -515,7 +546,7 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
         })),
         paymentMethod,
         paymentReference: paymentReference.trim() || undefined,
-        senderName: paymentMethod === 'BANK_TRANSFER' ? senderName.trim() : undefined,
+        senderName: effectiveSenderName,
       });
     } catch {
       // surfaced through onError
@@ -861,13 +892,13 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
               <div className="space-y-3">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1">
-                    Customer Name or Identifier <span className="text-red-400">*</span>
+                    Customer Name or Identifier <span className="text-slate-500 font-normal normal-case">(Optional — auto-generated if blank)</span>
                   </label>
                   <input
                     type="text"
                     value={customerName}
                     onChange={e => setCustomerName(e.target.value)}
-                    placeholder="e.g. Chinedu, Alvin, Emeka (Station 4)"
+                    placeholder="e.g. Chinedu, Alvin (or leave blank to auto-generate)"
                     className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 outline-none"
                   />
                 </div>
@@ -1031,7 +1062,7 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                     {/* Action 3: Quick prepaid coin sale (crowd mode) */}
                     <button
                       type="button"
-                      onClick={() => setShowQuickCoins(true)}
+                      onClick={() => openQuickCoinsModal()}
                       className="py-3 px-3 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 active:bg-amber-600/40 text-amber-300 font-semibold text-xs flex items-center justify-center gap-2 border border-amber-500/30 transition cursor-pointer shadow-sm"
                     >
                       <Coins className="w-4 h-4" />
@@ -1042,13 +1073,16 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                     <button
                       type="button"
                       onClick={() => {
-                        if (!customerName.trim()) {
-                          setError('Please enter a Customer Name before receiving payment.');
-                          return;
-                        }
                         if (cartItems.length === 0) {
                           setError('Please add games to the customer\'s bill before receiving payment.');
                           return;
+                        }
+                        const resolvedName = customerName.trim() || generateWalkInName();
+                        if (!customerName.trim()) {
+                          setCustomerName(resolvedName);
+                        }
+                        if (paymentMethod === 'BANK_TRANSFER' && !senderName.trim()) {
+                          setSenderName(resolvedName);
                         }
                         setError(null);
                         setIsCheckingOut(true);
@@ -1124,7 +1158,12 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
 
                     <button
                       type="button"
-                      onClick={() => setPaymentMethod('BANK_TRANSFER')}
+                      onClick={() => {
+                        setPaymentMethod('BANK_TRANSFER');
+                        const resolvedName = customerName.trim() || generateWalkInName();
+                        if (!customerName.trim()) setCustomerName(resolvedName);
+                        if (!senderName.trim()) setSenderName(resolvedName);
+                      }}
                       className={`p-2.5 rounded-xl border text-center transition cursor-pointer ${
                         paymentMethod === 'BANK_TRANSFER'
                           ? 'bg-violet-600/20 border-violet-500 text-white font-bold'
@@ -1141,14 +1180,13 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                     <div className="space-y-2.5 p-3 rounded-lg bg-violet-950/30 border border-violet-800/50">
                       <div>
                         <label className="block text-[11px] font-semibold text-violet-200 mb-1">
-                          Sender Full Name (as shown in bank alert) <span className="text-red-400">*</span>
+                          Sender Full Name <span className="text-violet-300/70 font-normal">(Defaults to customer name if unchanged)</span>
                         </label>
                         <input
                           type="text"
-                          required
                           value={senderName}
                           onChange={e => setSenderName(e.target.value)}
-                          placeholder="e.g. John Kelechi Okafor"
+                          placeholder={customerName.trim() || 'e.g. John Kelechi Okafor'}
                           className="w-full rounded-lg border border-violet-800 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-violet-400 outline-none"
                         />
                       </div>
@@ -1347,8 +1385,8 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                 <label className="block text-[11px] font-semibold text-slate-300 mb-1.5">
                   Coin count <span className="text-red-400">*</span>
                 </label>
-                <div className="grid grid-cols-4 gap-2 mb-2">
-                  {[5, 10, 20, 50].map(n => (
+                <div className="grid grid-cols-5 gap-2 mb-2">
+                  {[5, 10, 20, 50, 100].map(n => (
                     <button
                       key={n}
                       type="button"
@@ -1367,10 +1405,10 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                 <input
                   type="number"
                   min="1"
-                  max="50"
+                  max="100"
                   value={quickCoinCount}
                   onChange={e => setQuickCoinCount(e.target.value)}
-                  placeholder="Or type a custom amount (1–50)"
+                  placeholder="Or type a custom amount (1–100)"
                   className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-amber-500 focus:ring-1 focus:ring-amber-500 outline-none"
                 />
               </div>
@@ -1407,7 +1445,12 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setQuickPaymentMethod('BANK_TRANSFER')}
+                    onClick={() => {
+                      setQuickPaymentMethod('BANK_TRANSFER');
+                      const resolvedName = quickCustomerName.trim() || customerName.trim() || generateWalkInName();
+                      if (!quickCustomerName.trim()) setQuickCustomerName(resolvedName);
+                      if (!quickSenderName.trim()) setQuickSenderName(resolvedName);
+                    }}
                     className={`p-2.5 rounded-xl border text-center transition cursor-pointer ${
                       quickPaymentMethod === 'BANK_TRANSFER'
                         ? 'bg-violet-600/20 border-violet-500 text-white font-bold'
@@ -1418,6 +1461,20 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                     <span className="text-xs">Transfer</span>
                   </button>
                 </div>
+              </div>
+
+              {/* Optional Customer Name (reused for transfer if left blank) */}
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                  Customer Name <span className="text-slate-500 font-normal">(Optional — auto-generated if blank)</span>
+                </label>
+                <input
+                  type="text"
+                  value={quickCustomerName}
+                  onChange={e => setQuickCustomerName(e.target.value)}
+                  placeholder="e.g. Tunde (or leave blank to auto-generate)"
+                  className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-500 outline-none"
+                />
               </div>
 
               {/* POS reference */}
@@ -1441,13 +1498,13 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                 <div className="space-y-2.5 p-3 rounded-lg bg-violet-950/30 border border-violet-800/50">
                   <div>
                     <label className="block text-[11px] font-semibold text-violet-200 mb-1">
-                      Sender Full Name (as shown in bank alert) <span className="text-red-400">*</span>
+                      Sender Full Name <span className="text-violet-300/70 font-normal">(Uses customer name if left blank)</span>
                     </label>
                     <input
                       type="text"
                       value={quickSenderName}
                       onChange={e => setQuickSenderName(e.target.value)}
-                      placeholder="e.g. John Kelechi Okafor"
+                      placeholder={quickCustomerName.trim() || customerName.trim() || 'Auto-filled from customer name'}
                       className="w-full rounded-lg border border-violet-800 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-violet-400 outline-none"
                     />
                   </div>
@@ -1636,6 +1693,87 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                 Coin Arcade ({games.filter(g => g.category === 'COIN_GAME').length})
               </button>
             </div>
+
+            {/* Quick Coin Options — shown directly under Coin Arcade tab */}
+            {catalogCategory === 'COIN_GAME' && (
+              <div className="p-4 rounded-xl bg-amber-950/20 border border-amber-500/30 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <div className="p-1.5 rounded-lg bg-amber-500/20 text-amber-400">
+                      <Coins className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
+                        Quick Coin Options
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                          Prepaid Tokens
+                        </span>
+                      </h4>
+                      <p className="text-[11px] text-slate-400">
+                        {formatNaira(coinPriceKobo)} per coin ·{' '}
+                        <span className={coinsRemaining <= 0 ? 'text-rose-400 font-semibold' : 'text-amber-300 font-semibold'}>
+                          {coinsRemaining} coins left in drawer
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 sm:grid-cols-7 gap-2">
+                  {[1, 2, 5, 10, 20, 50, 100].map(preset => {
+                    const outOfStock = coinsRemaining <= 0 || preset > coinsRemaining;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={outOfStock}
+                        onClick={() => openQuickCoinsModal(preset)}
+                        className="p-2.5 rounded-xl bg-slate-950 border border-amber-500/30 hover:border-amber-400 hover:bg-amber-950/40 disabled:opacity-40 disabled:cursor-not-allowed transition text-center cursor-pointer group"
+                      >
+                        <span className="block text-sm font-extrabold text-amber-300 group-hover:text-amber-200 font-mono">
+                          {preset} {preset === 1 ? 'Coin' : 'Coins'}
+                        </span>
+                        <span className="block text-[10px] font-mono text-emerald-400 font-semibold mt-0.5">
+                          {formatNaira(preset * coinPriceKobo)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min="1"
+                    max="100"
+                    value={inlineQuickCoinInput}
+                    onChange={e => setInlineQuickCoinInput(e.target.value)}
+                    placeholder="Custom coin count (1–100)"
+                    className="flex-1 rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-500 outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={
+                      !inlineQuickCoinInput.trim() ||
+                      coinsRemaining <= 0 ||
+                      (parseInt(inlineQuickCoinInput, 10) || 0) < 1 ||
+                      (parseInt(inlineQuickCoinInput, 10) || 0) > Math.min(100, coinsRemaining)
+                    }
+                    onClick={() => {
+                      const val = parseInt(inlineQuickCoinInput, 10);
+                      if (val > 0) {
+                        openQuickCoinsModal(val);
+                        setInlineQuickCoinInput('');
+                      }
+                    }}
+                    className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                  >
+                    <Coins className="w-3.5 h-3.5" />
+                    Sell Coins
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Catalog Grid */}
             {loadingGames ? (

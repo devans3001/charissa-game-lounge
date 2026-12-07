@@ -20,13 +20,13 @@ import { GameTableSkeleton, GameDataLoadingOverlay, GameInlineLoader } from './g
 
 export function CorrectionRequestsView() {
   const { user } = useAuth();
+  const isManager = user?.role === 'ADMIN' || user?.role === 'DEVELOPER';
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   // Review modal
   const [reviewingReq, setReviewingReq] = useState<CorrectionRequest | null>(null);
   const [adminNotes, setAdminNotes] = useState<string>('');
-
 
   const {
     data,
@@ -39,11 +39,11 @@ export function CorrectionRequestsView() {
   });
   const requests = data?.requests ?? [];
 
-  console.log(requests,data);
-
-  if (queryError) {
-    setError((queryError as any).message || 'Failed to load correction requests');
-  }
+  useEffect(() => {
+    if (queryError) {
+      setError((queryError as any).message || 'Failed to load correction requests');
+    }
+  }, [queryError]);
 
   const reviewMutation = useMutation({
     mutationFn: (vars: { id: string; action: 'APPROVE' | 'REJECT'; notes: string }) =>
@@ -53,6 +53,7 @@ export function CorrectionRequestsView() {
       queryClient.invalidateQueries({ queryKey: ['transactions'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       queryClient.invalidateQueries({ queryKey: ['reconciliation'] });
+      queryClient.invalidateQueries({ queryKey: ['coinBalances'] });
     },
     onError: (err: any) => setError(err.message || 'Failed to review request'),
   });
@@ -87,8 +88,8 @@ export function CorrectionRequestsView() {
           Correction & Void Requests
         </h2>
         <p className="text-xs text-slate-400 mt-0.5">
-          {user?.role === 'ADMIN'
-            ? 'Review mistakes flagged by cashiers for authorization'
+          {isManager
+            ? 'Review mistakes flagged by cashiers or staff for authorization'
             : 'Track review status of mistakes you flagged for manager approval'}
         </p>
       </div>
@@ -150,7 +151,7 @@ export function CorrectionRequestsView() {
               </div>
 
               <div className="text-xs text-slate-300">
-                <span className="text-slate-400">Cashier Reason: </span>
+                <span className="text-slate-400">Flagged Reason: </span>
                 <span>"{req.reason}"</span>
               </div>
 
@@ -167,8 +168,8 @@ export function CorrectionRequestsView() {
               )}
             </div>
 
-            {/* Action buttons (Admin only for pending) */}
-            {user?.role === 'ADMIN' && req.status === 'PENDING' && (
+            {/* Action buttons (Admin & Developer for pending) */}
+            {isManager && req.status === 'PENDING' && (
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
@@ -211,7 +212,7 @@ export function CorrectionRequestsView() {
                 <span className="font-semibold text-white">{reviewingReq.gameName} ({formatNaira(reviewingReq.amountKobo)})</span>
               </div>
               <div>
-                <span className="text-slate-400">Cashier: </span>
+                <span className="text-slate-400">Submitted by: </span>
                 <span className="text-white">{reviewingReq.cashierName}</span>
               </div>
               <div>
@@ -227,7 +228,7 @@ export function CorrectionRequestsView() {
             <div className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-300 mb-1">
-                  Manager Review Notes (Optional)
+                  Review Notes (Optional)
                 </label>
                 <textarea
                   rows={2}
