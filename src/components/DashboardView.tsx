@@ -80,6 +80,13 @@ export function DashboardView({
           <h2 className="text-xl font-bold tracking-tight text-white">Financial & Sales Overview</h2>
           <p className="text-xs text-slate-400 mt-0.5">
             Real-time sales ledgers · Nigerian Naira (NGN) · Lagos Timezone
+            {stats?.startDate && stats?.endDate && (
+              <span className="text-slate-300 font-mono tabular-nums">
+                {' '}· {stats.startDate === stats.endDate
+                  ? formatLagosDate(stats.startDate)
+                  : `${formatLagosDate(stats.startDate)} – ${formatLagosDate(stats.endDate)}`}
+              </span>
+            )}
           </p>
         </div>
 

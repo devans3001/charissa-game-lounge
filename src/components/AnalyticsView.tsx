@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { queryKeys } from '../lib/queryClient.ts';
-import { formatNaira, getTodayLagosString } from '../lib/utils.ts';
+import { formatNaira, formatLagosDate, getTodayLagosString } from '../lib/utils.ts';
 import { GameCategory, MonthlySeriesPoint, AnalyticsGameDetail } from '../types/index.ts';
 import { GameCardSkeleton, GameTableSkeleton, GameInlineLoader } from './game-ui/index.ts';
 
@@ -265,6 +265,78 @@ export function AnalyticsView() {
         </div>
       ) : (
         <>
+          {/* Overall Cumulative Revenue by Category (Since Onset / All-Time) */}
+          {analytics.allTimeSummary && (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+              <div className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-800">
+                <div>
+                  <h3 className="text-base font-semibold text-white">
+                    Overall Revenue by Category (Since Onset)
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5 font-mono tabular-nums">
+                    {analytics.allTimeSummary.firstSaleDate
+                      ? `${formatLagosDate(analytics.allTimeSummary.firstSaleDate)} to ${formatLagosDate(analytics.allTimeSummary.lastSaleDate || analytics.allTimeSummary.firstSaleDate)} · ${analytics.allTimeSummary.totalTransactions.toLocaleString()} receipts · ${analytics.allTimeSummary.totalPlays.toLocaleString()} plays`
+                      : 'No completed sales recorded from onset yet'}
+                  </p>
+                </div>
+                <div className="sm:text-right">
+                  <div className="text-[11px] font-medium text-slate-400">
+                    All-Time Cumulative Sales
+                  </div>
+                  <div className="text-2xl font-bold text-emerald-400 font-mono tabular-nums">
+                    {formatNaira(analytics.allTimeSummary.totalRevenueKobo)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-800">
+                {analytics.allTimeSummary.categories.map(cat => {
+                  const barFill =
+                    cat.category === 'PS_GAME'
+                      ? 'bg-indigo-500'
+                      : cat.category === 'SNOOKER'
+                      ? 'bg-emerald-500'
+                      : 'bg-amber-500';
+                  const hasRevenue = cat.revenueKobo > 0;
+                  return (
+                    <div key={cat.category} className="p-5 space-y-2.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="inline-flex items-center gap-2 font-semibold text-slate-200">
+                          <span className={`w-2.5 h-2.5 rounded-full ${getCategoryDotClass(cat.category)}`} />
+                          {getCategoryLabel(cat.category)}
+                        </span>
+                        <span className="font-mono text-slate-400 tabular-nums">
+                          {cat.sharePct}% share
+                        </span>
+                      </div>
+
+                      <div
+                        className={`text-xl font-bold font-mono tabular-nums ${
+                          hasRevenue ? 'text-white' : 'text-slate-500'
+                        }`}
+                      >
+                        {formatNaira(cat.revenueKobo)}
+                      </div>
+
+                      <div className="w-full h-1.5 bg-slate-950 rounded-full overflow-hidden">
+                        <div
+                          style={{ width: `${hasRevenue ? Math.max(3, cat.sharePct) : 0}%` }}
+                          className={`h-full rounded-full ${barFill}`}
+                        />
+                      </div>
+
+                      <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                        {cat.playsCount > 0
+                          ? `${cat.playsCount.toLocaleString()} plays · Avg ${formatNaira(cat.avgRevenuePerPlayKobo)}/play`
+                          : 'No revenue recorded yet'}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* 4-Card KPI Summary */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             {/* KPI 1: Selected Period Revenue & Delta */}

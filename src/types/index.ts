@@ -378,10 +378,30 @@ export interface DailySeriesPoint {
   playsCount: number;
 }
 
+export interface AllTimeCategorySummary {
+  category: GameCategory;
+  revenueKobo: number;
+  playsCount: number;
+  sharePct: number;
+  avgRevenuePerPlayKobo: number;
+}
+
+export interface AllTimeAnalyticsSummary {
+  firstSaleDate: string | null;
+  lastSaleDate: string | null;
+  totalRevenueKobo: number;
+  totalTransactions: number;
+  totalPlays: number;
+  voidedCount: number;
+  voidedAmountKobo: number;
+  categories: AllTimeCategorySummary[];
+}
+
 export interface MonthlyAnalyticsData {
   selectedYear: number;
   selectedMonth: number | null;
   availableYears: number[];
+  allTimeSummary: AllTimeAnalyticsSummary;
   monthlySeries: MonthlySeriesPoint[];
   bestMonth: MonthlySeriesPoint | null;
   worstActiveMonth: MonthlySeriesPoint | null;
@@ -407,4 +427,5 @@ export interface MonthlyAnalyticsData {
   dailyTrend: DailySeriesPoint[];
   insights: string[];
 }
+
 

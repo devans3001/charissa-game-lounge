@@ -1925,8 +1925,8 @@ api.get('/dashboard/stats', authenticate, async (req: AuthRequest, res) => {
     startDate = getLagosDateString(weekAgo);
     endDate = todayLagos;
   } else if (period === 'this_month') {
-    const monthAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-    startDate = getLagosDateString(monthAgo);
+    // From the beginning of the current calendar month (Africa/Lagos) through today
+    startDate = `${todayLagos.slice(0, 7)}-01`;
     endDate = todayLagos;
   } else if (period === 'custom') {
     if (req.query.startDate) startDate = req.query.startDate as string;
@@ -2255,7 +2255,11 @@ api.get('/analytics/monthly', authenticate, requireFinancialOrAdmin, async (req:
     }
   };
 
-  // Aggregate 12 months for selectedYear + prior year Dec (and full prior year if comparing full year)
+  // Aggregate all-time (since onset) + 12 months for selectedYear + prior year Dec/year
+  const allTimeBucket = createEmptyBucket();
+  let firstSaleDate: string | null = null;
+  let lastSaleDate: string | null = null;
+
   const monthBuckets: BucketAgg[] = Array.from({ length: 12 }, () => createEmptyBucket());
   const prevDecKey = `${selectedYear - 1}-12`;
   const prevYearBucket = createEmptyBucket();
@@ -2265,6 +2269,12 @@ api.get('/analytics/monthly', authenticate, requireFinancialOrAdmin, async (req:
   const prevYearPrefix = `${selectedYear - 1}-`;
 
   for (const t of db.transactions) {
+    addTxnToBucket(allTimeBucket, t);
+    if (t.status !== 'VOIDED' && t.businessDate) {
+      if (!firstSaleDate || t.businessDate < firstSaleDate) firstSaleDate = t.businessDate;
+      if (!lastSaleDate || t.businessDate > lastSaleDate) lastSaleDate = t.businessDate;
+    }
+
     if (!t.businessDate || t.businessDate.length < 7) continue;
     const monthKey = t.businessDate.slice(0, 7);
 
@@ -2556,10 +2566,46 @@ api.get('/analytics/monthly', authenticate, requireFinancialOrAdmin, async (req:
     }
   }
 
+  const allTimeCategories = categoriesOrder.map(cat => {
+    const rev =
+      cat === 'PS_GAME'
+        ? allTimeBucket.psRevenueKobo
+        : cat === 'SNOOKER'
+        ? allTimeBucket.snookerRevenueKobo
+        : allTimeBucket.coinRevenueKobo;
+    const plays =
+      cat === 'PS_GAME'
+        ? allTimeBucket.psPlays
+        : cat === 'SNOOKER'
+        ? allTimeBucket.snookerPlays
+        : allTimeBucket.coinPlays;
+    const sharePct =
+      allTimeBucket.revenueKobo > 0
+        ? Number(((rev / allTimeBucket.revenueKobo) * 100).toFixed(1))
+        : 0;
+    return {
+      category: cat,
+      revenueKobo: rev,
+      playsCount: plays,
+      sharePct,
+      avgRevenuePerPlayKobo: plays > 0 ? Math.round(rev / plays) : 0,
+    };
+  });
+
   const analytics: MonthlyAnalyticsData = {
     selectedYear,
     selectedMonth,
     availableYears,
+    allTimeSummary: {
+      firstSaleDate,
+      lastSaleDate,
+      totalRevenueKobo: allTimeBucket.revenueKobo,
+      totalTransactions: allTimeBucket.transactionCount,
+      totalPlays: allTimeBucket.playsCount,
+      voidedCount: allTimeBucket.voidedCount,
+      voidedAmountKobo: allTimeBucket.voidedAmountKobo,
+      categories: allTimeCategories,
+    },
     monthlySeries,
     bestMonth,
     worstActiveMonth,
