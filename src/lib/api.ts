@@ -525,7 +525,7 @@ export const api = {
     movements: (params: {
       page?: number;
       limit?: number;
-      type?: 'ALL' | 'SALE' | 'ALLOCATION' | 'OVERRIDE' | 'LOST_VOID' | CoinMovementType;
+      type?: 'ALL' | 'ALLOCATION' | 'OVERRIDE' | 'OUTAGE' | CoinMovementType;
       search?: string;
       startDate?: string;
       endDate?: string;
@@ -544,10 +544,9 @@ export const api = {
         totalPages: number;
         countsByCategory: {
           all: number;
-          sales: number;
           allocations: number;
           overrides: number;
-          lostVoid: number;
+          outages: number;
         };
       }>(`/api/coin-vault/movements${qs ? `?${qs}` : ''}`);
     },

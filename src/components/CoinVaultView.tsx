@@ -20,19 +20,9 @@ import {
   ChevronLeft,
   ChevronRight,
   ArrowDownLeft,
-  ArrowUpRight,
   FileText
 } from 'lucide-react';
-import { GameCardSkeleton, GameTableSkeleton, GameDataLoadingOverlay, GameInlineLoader } from './game-ui/index.ts';
-
-function getTodayLagos(): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Africa/Lagos',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date());
-}
+import { GameTableSkeleton, GameDataLoadingOverlay } from './game-ui/index.ts';
 
 export function CoinVaultView() {
   const { user } = useAuth();
@@ -48,7 +38,7 @@ export function CoinVaultView() {
   const [activeVaultTab, setActiveVaultTab] = useState<'MOVEMENTS' | 'ALLOCATIONS' | 'COMPENSATIONS'>('MOVEMENTS');
   const [movPage, setMovPage] = useState(1);
   const [movLimit, setMovLimit] = useState(15);
-  const [movType, setMovType] = useState<'ALL' | 'SALE' | 'ALLOCATION' | 'OVERRIDE' | 'LOST_VOID'>('ALL');
+  const [movType, setMovType] = useState<'ALL' | 'ALLOCATION' | 'OVERRIDE' | 'OUTAGE'>('ALL');
   const [movSearch, setMovSearch] = useState('');
   const [movStartDate, setMovStartDate] = useState('');
   const [movEndDate, setMovEndDate] = useState('');
@@ -135,7 +125,6 @@ export function CoinVaultView() {
   });
 
 
-  const balances = balancesQueryData?.balances ?? [];
   const activePool = balancesQueryData?.activePool ?? null;
   const compensations = compQuery.data || [];
   const coinGames: Game[] = gamesQuery.data || [];
@@ -147,10 +136,9 @@ export function CoinVaultView() {
   const movementsTotalPages = movementsQuery.data?.totalPages ?? 1;
   const movementsCounts = movementsQuery.data?.countsByCategory ?? {
     all: 0,
-    sales: 0,
     allocations: 0,
     overrides: 0,
-    lostVoid: 0,
+    outages: 0,
   };
 
   // Allocation History: newest first by timestamp, each row shows its own
@@ -421,9 +409,6 @@ export function CoinVaultView() {
     }
   };
 
-  const todayStr = getTodayLagos();
-  const openAllocationsToday = allocations.filter(a => a.status === 'ACTIVE' && a.businessDate === todayStr);
-
   return (
     <div className="space-y-6">
       {/* HEADER */}
@@ -691,131 +676,15 @@ export function CoinVaultView() {
 
       {loading ? (
         <div className="space-y-6">
-          <GameCardSkeleton count={3} columns="grid-cols-1 md:grid-cols-2 lg:grid-cols-3" />
           <GameTableSkeleton
             rows={5}
             cols={5}
             title="AUDITING PHYSICAL COIN VAULT FLOAT"
-            subtitle="Syncing token hoppers, allocations, sales deductions, and lost token logs..."
+            subtitle="Syncing token hoppers, allocations, overrides, and outage logs..."
           />
         </div>
       ) : (
         <>
-          {/* BALANCE CARDS */}
-          {balances.length === 0 ? (
-            <div className="p-10 bg-slate-900 border border-slate-800 rounded-2xl text-center text-slate-400 text-sm">
-              <Coins className="w-8 h-8 mx-auto mb-3 text-slate-600" />
-              {isAdmin
-                ? 'No cashier accounts yet. Create a cashier first, then allocate coins to them.'
-                : 'No coin float has been allocated to you today. Ask the admin to allocate coins.'}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {balances.map(b => {
-                const isShort = b.expectedRemainingCoins < 0;
-                const hasDiscrepancy = b.discrepancyCoins !== undefined && b.discrepancyCoins !== 0;
-                const activeAlloc = openAllocationsToday.find(a => a.cashierId === b.cashierId);
-                return (
-                  <div
-                    key={b.cashierId}
-                    className={`p-5 rounded-2xl border flex flex-col justify-between ${
-                      isShort
-                        ? 'bg-red-950/30 border-red-800/70'
-                        : hasDiscrepancy
-                        ? 'bg-amber-950/20 border-amber-800/60'
-                        : 'bg-slate-900 border-slate-800'
-                    }`}
-                  >
-                    <div>
-                      <div className="flex items-center justify-between mb-3">
-                        <div className="flex items-center gap-2.5">
-                          <div className="w-9 h-9 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center font-bold text-sm">
-                            {b.cashierName.charAt(0)}
-                          </div>
-                          <div>
-                            <h3 className="font-bold text-white text-sm">{b.cashierName}</h3>
-                            <span className="text-[10px] text-slate-500 font-mono">{b.businessDate}</span>
-                          </div>
-                        </div>
-                        {isShort && (
-                          <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-red-500/15 text-red-400 border border-red-500/30 flex items-center gap-1">
-                            <AlertTriangle className="w-3 h-3" /> Short
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Big expected remaining */}
-                      <div className="bg-slate-950 border border-slate-800/80 rounded-xl p-3.5 mb-3 text-center">
-                        <span className="text-[10px] uppercase tracking-wider text-slate-400 block mb-0.5">
-                          Expected Coins in Drawer
-                        </span>
-                        <span className={`text-3xl font-bold font-mono ${isShort ? 'text-red-400' : 'text-amber-300'}`}>
-                          {b.expectedRemainingCoins}
-                        </span>
-                      </div>
-
-                      {/* Breakdown */}
-                      <div className="space-y-1.5 text-xs">
-                        <div className="flex justify-between">
-                          <span className="text-slate-400">Given</span>
-                          <span className="font-mono text-slate-200">{b.allocatedCoins}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-slate-400">Sold (coin games)</span>
-                          <span className="font-mono text-emerald-400">−{b.soldCoins}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-slate-400">Lost in voided sales</span>
-                          <span className="font-mono text-orange-400">−{b.voidedLostCoins ?? 0}</span>
-                        </div>
-                        {(b.voidedReturnedCoins ?? 0) > 0 && (
-                          <div className="flex justify-between">
-                            <span className="text-slate-400">Returned via void</span>
-                            <span className="font-mono text-emerald-400">+{b.voidedReturnedCoins}</span>
-                          </div>
-                        )}
-                        <div className="flex justify-between">
-                          <span className="text-slate-400">Lost coins</span>
-                          <span className="font-mono text-amber-400">−{b.compensatedCoins}</span>
-                        </div>
-
-                        {b.actualRemainingCoins !== undefined && (
-                          <>
-                            <div className="border-t border-slate-800 pt-1.5 mt-1.5 flex justify-between">
-                              <span className="text-slate-300 font-semibold">Physically counted</span>
-                              <span className="font-mono text-white font-bold">{b.actualRemainingCoins}</span>
-                            </div>
-                            <div className="flex justify-between">
-                              <span className="text-slate-300 font-semibold">Discrepancy</span>
-                              <span
-                                className={`font-mono font-bold ${
-                                  (b.discrepancyCoins || 0) < 0 ? 'text-red-400' : (b.discrepancyCoins || 0) > 0 ? 'text-amber-400' : 'text-emerald-400'
-                                }`}
-                              >
-                                {(b.discrepancyCoins || 0) > 0 ? '+' : ''}
-                                {b.discrepancyCoins} coin(s)
-                              </span>
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    {isAdmin && activeAlloc && (
-                      <button
-                        type="button"
-                        onClick={() => { setCloseTarget(activeAlloc); setCloseActualCount(''); setCloseNotes(''); }}
-                        className="mt-4 w-full py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer"
-                      >
-                        <Scale className="w-3.5 h-3.5 text-indigo-400" />
-                        Close Shift & Count Physical Coins
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
 
           {/* =====================================================================
               REWORKED COIN VAULT LEDGER: UNIFIED MOVEMENTS + ALLOCATIONS + LOST COINS
@@ -830,7 +699,7 @@ export function CoinVaultView() {
                   Coin Vault Ledger &amp; History
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Step-by-step record of every coin allocated, sold, lost, voided, or overridden — with exact running drawer balance.
+                  Paginated vault log of coin allocations, developer overrides, and power-outage losses — with exact running drawer balance.
                 </p>
               </div>
 
@@ -844,7 +713,7 @@ export function CoinVaultView() {
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  All Movements ({movementsCounts.all})
+                  Vault Ledger ({movementsCounts.all})
                 </button>
                 {canViewFullVault && (
                   <button
@@ -868,12 +737,12 @@ export function CoinVaultView() {
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  Outage / Lost ({compensations.length})
+                  Power Outage ({compensations.length})
                 </button>
               </div>
             </div>
 
-            {/* TAB 1: UNIFIED COIN MOVEMENT LEDGER */}
+            {/* TAB 1: UNIFIED COIN VAULT LEDGER (ALLOCATION, OVERRIDE & POWER OUTAGE) */}
             {activeVaultTab === 'MOVEMENTS' && (
               <div>
                 {/* Filters Bar */}
@@ -882,10 +751,9 @@ export function CoinVaultView() {
                     {(
                       [
                         { key: 'ALL', label: `All (${movementsCounts.all})` },
-                        { key: 'SALE', label: `Sales (${movementsCounts.sales})` },
                         { key: 'ALLOCATION', label: `Allocations (${movementsCounts.allocations})` },
                         { key: 'OVERRIDE', label: `Overrides (${movementsCounts.overrides})` },
-                        { key: 'LOST_VOID', label: `Lost & Voided (${movementsCounts.lostVoid})` },
+                        { key: 'OUTAGE', label: `Power Outage (${movementsCounts.outages})` },
                       ] as const
                     ).map(tab => (
                       <button
@@ -916,7 +784,7 @@ export function CoinVaultView() {
                           setMovSearch(e.target.value);
                           setMovPage(1);
                         }}
-                        placeholder="Search receipt, game, customer, cashier, or note..."
+                        placeholder="Search cashier, customer, actor, game, or note..."
                         className="w-full min-w-0 bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:border-indigo-500 outline-none"
                       />
                     </div>
@@ -982,14 +850,14 @@ export function CoinVaultView() {
                     <GameTableSkeleton
                       rows={6}
                       cols={5}
-                      title="LOADING COIN MOVEMENT LEDGER"
-                      subtitle="Tracing allocations, sales, overrides, and drawer running balances..."
+                      title="LOADING COIN VAULT LEDGER"
+                      subtitle="Tracing allocations, overrides, power-outage losses, and drawer running balances..."
                     />
                   </div>
                 ) : movements.length === 0 ? (
                   <div className="py-12 px-4 text-center text-slate-400 text-xs space-y-2">
                     <FileText className="w-8 h-8 text-slate-600 mx-auto" />
-                    <p className="font-semibold text-slate-300">No coin movements found matching your filters</p>
+                    <p className="font-semibold text-slate-300">No vault entries found matching your filters</p>
                     <p>Try clearing filters or allocating coins to get started.</p>
                   </div>
                 ) : (
@@ -1002,26 +870,18 @@ export function CoinVaultView() {
                             ? 'Allocation'
                             : m.type === 'ALLOCATION_CLOSED'
                             ? 'Shift Closed'
-                            : m.type === 'SALE'
-                            ? 'Coin Sale'
                             : m.type === 'OVERRIDE'
                             ? 'Dev Override'
                             : m.type === 'OVERRIDE_CLEARED'
                             ? 'Override Cleared'
-                            : m.type === 'COMPENSATION'
-                            ? 'Outage / Lost'
-                            : m.type === 'VOID_RETURNED'
-                            ? 'Void (Returned)'
-                            : 'Void (Lost)';
+                            : 'Power Outage';
 
                         const typeColor =
                           m.type === 'ALLOCATION'
                             ? 'text-emerald-400'
-                            : m.type === 'SALE'
-                            ? 'text-sky-400'
                             : m.type === 'OVERRIDE' || m.type === 'OVERRIDE_CLEARED'
                             ? 'text-indigo-300'
-                            : m.type === 'VOID_RETURNED' || m.type === 'ALLOCATION_CLOSED'
+                            : m.type === 'ALLOCATION_CLOSED'
                             ? 'text-slate-400'
                             : 'text-amber-400';
 
@@ -1093,26 +953,18 @@ export function CoinVaultView() {
                                 ? 'Allocation'
                                 : m.type === 'ALLOCATION_CLOSED'
                                 ? 'Shift Closed'
-                                : m.type === 'SALE'
-                                ? 'Coin Sale'
                                 : m.type === 'OVERRIDE'
                                 ? 'Dev Override'
                                 : m.type === 'OVERRIDE_CLEARED'
                                 ? 'Override Cleared'
-                                : m.type === 'COMPENSATION'
-                                ? 'Outage / Lost'
-                                : m.type === 'VOID_RETURNED'
-                                ? 'Void (Returned)'
-                                : 'Void (Lost)';
+                                : 'Power Outage';
 
                             const typeColor =
                               m.type === 'ALLOCATION'
                                 ? 'text-emerald-400'
-                                : m.type === 'SALE'
-                                ? 'text-sky-400'
                                 : m.type === 'OVERRIDE' || m.type === 'OVERRIDE_CLEARED'
                                 ? 'text-indigo-300'
-                                : m.type === 'VOID_RETURNED' || m.type === 'ALLOCATION_CLOSED'
+                                : m.type === 'ALLOCATION_CLOSED'
                                 ? 'text-slate-400'
                                 : 'text-amber-400';
 
@@ -1138,9 +990,8 @@ export function CoinVaultView() {
                                 <td className={`py-2.5 px-4 font-semibold whitespace-nowrap ${typeColor}`}>
                                   <span className="inline-flex items-center gap-1.5">
                                     {m.type === 'ALLOCATION' && <ArrowDownLeft className="w-3.5 h-3.5" />}
-                                    {m.type === 'SALE' && <ArrowUpRight className="w-3.5 h-3.5" />}
                                     {(m.type === 'OVERRIDE' || m.type === 'OVERRIDE_CLEARED') && <SlidersHorizontal className="w-3.5 h-3.5" />}
-                                    {(m.type === 'COMPENSATION' || m.type === 'VOID_LOST') && <Zap className="w-3.5 h-3.5" />}
+                                    {m.type === 'COMPENSATION' && <Zap className="w-3.5 h-3.5" />}
                                     {typeLabel}
                                   </span>
                                 </td>
@@ -1254,13 +1105,22 @@ export function CoinVaultView() {
                           </div>
                           <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/60 text-slate-400">
                             <span>By: {a.allocatedByName} · {a.status}</span>
-                            {a.actualRemainingCoins !== undefined && (
+                            {a.actualRemainingCoins !== undefined ? (
                               <span className={`font-mono tabular-nums font-semibold ${
                                 (a.discrepancyCoins || 0) < 0 ? 'text-rose-400' : (a.discrepancyCoins || 0) > 0 ? 'text-amber-400' : 'text-emerald-400'
                               }`}>
                                 Counted: {a.actualRemainingCoins} ({(a.discrepancyCoins || 0) > 0 ? '+' : ''}{a.discrepancyCoins})
                               </span>
-                            )}
+                            ) : isAdmin && a.status === 'ACTIVE' ? (
+                              <button
+                                type="button"
+                                onClick={() => { setCloseTarget(a); setCloseActualCount(''); setCloseNotes(''); }}
+                                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-indigo-300 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                              >
+                                <Scale className="w-3 h-3" />
+                                Close &amp; Count
+                              </button>
+                            ) : null}
                           </div>
                         </div>
                       ))}
@@ -1278,7 +1138,7 @@ export function CoinVaultView() {
                             <th className="py-3 px-4 font-semibold">Allocated By</th>
                             <th className="py-3 px-4 font-semibold">Notes</th>
                             <th className="py-3 px-4 font-semibold">Status</th>
-                            <th className="py-3 px-4 font-semibold text-right">Counted / Diff</th>
+                            <th className="py-3 px-4 font-semibold text-right">Counted / Action</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800/70">
@@ -1300,6 +1160,15 @@ export function CoinVaultView() {
                                   <span className={(a.discrepancyCoins || 0) < 0 ? 'text-rose-400 font-bold' : (a.discrepancyCoins || 0) > 0 ? 'text-amber-400' : 'text-emerald-400'}>
                                     {a.actualRemainingCoins} / {(a.discrepancyCoins || 0) > 0 ? '+' : ''}{a.discrepancyCoins}
                                   </span>
+                                ) : isAdmin && a.status === 'ACTIVE' ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => { setCloseTarget(a); setCloseActualCount(''); setCloseNotes(''); }}
+                                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-indigo-300 rounded-lg text-[11px] font-sans font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Scale className="w-3 h-3" />
+                                    Close &amp; Count
+                                  </button>
                                 ) : (
                                   <span className="text-slate-600">—</span>
                                 )}

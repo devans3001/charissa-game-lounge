@@ -4248,8 +4248,18 @@ api.get('/coin-vault/movements', authenticate, async (req: AuthRequest, res) => 
     };
   });
 
-  // Display newest first
-  let visibleList = computedChronological.reverse();
+  // Display newest first — Coin Vault ledger tracks Allocations, Overrides, and Power Outages only
+  // (Sales & voids still affect runningDrawerBalance above so the drawer balance at each entry stays exact.)
+  let visibleList = computedChronological
+    .reverse()
+    .filter(
+      m =>
+        m.type === 'ALLOCATION' ||
+        m.type === 'ALLOCATION_CLOSED' ||
+        m.type === 'OVERRIDE' ||
+        m.type === 'OVERRIDE_CLEARED' ||
+        m.type === 'COMPENSATION'
+    );
 
   // Cashiers only see their own coin events + drawer override events
   if (req.user!.role === 'CASHIER') {
@@ -4260,21 +4270,17 @@ api.get('/coin-vault/movements', authenticate, async (req: AuthRequest, res) => 
 
   const countsByCategory = {
     all: visibleList.length,
-    sales: visibleList.filter(m => m.type === 'SALE').length,
     allocations: visibleList.filter(m => m.type === 'ALLOCATION' || m.type === 'ALLOCATION_CLOSED').length,
     overrides: visibleList.filter(m => m.type === 'OVERRIDE' || m.type === 'OVERRIDE_CLEARED').length,
-    lostVoid: visibleList.filter(
-      m => m.type === 'COMPENSATION' || m.type === 'VOID_LOST' || m.type === 'VOID_RETURNED'
-    ).length,
+    outages: visibleList.filter(m => m.type === 'COMPENSATION').length,
   };
 
   // Optional filters
   const typeFilter = (req.query.type as string) || 'ALL';
   if (typeFilter && typeFilter !== 'ALL') {
-    if (typeFilter === 'SALE') visibleList = visibleList.filter(m => m.type === 'SALE');
-    else if (typeFilter === 'ALLOCATION') visibleList = visibleList.filter(m => m.type === 'ALLOCATION' || m.type === 'ALLOCATION_CLOSED');
+    if (typeFilter === 'ALLOCATION') visibleList = visibleList.filter(m => m.type === 'ALLOCATION' || m.type === 'ALLOCATION_CLOSED');
     else if (typeFilter === 'OVERRIDE') visibleList = visibleList.filter(m => m.type === 'OVERRIDE' || m.type === 'OVERRIDE_CLEARED');
-    else if (typeFilter === 'LOST_VOID') visibleList = visibleList.filter(m => m.type === 'COMPENSATION' || m.type === 'VOID_LOST' || m.type === 'VOID_RETURNED');
+    else if (typeFilter === 'OUTAGE' || typeFilter === 'COMPENSATION') visibleList = visibleList.filter(m => m.type === 'COMPENSATION');
     else visibleList = visibleList.filter(m => m.type === typeFilter);
   }
 
