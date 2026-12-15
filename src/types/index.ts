@@ -259,6 +259,36 @@ export interface CoinDrawerOverride {
   reason?: string;
 }
 
+export type CoinMovementType =
+  | 'ALLOCATION'
+  | 'ALLOCATION_CLOSED'
+  | 'SALE'
+  | 'VOID_RETURNED'
+  | 'VOID_LOST'
+  | 'COMPENSATION'
+  | 'OVERRIDE'
+  | 'OVERRIDE_CLEARED';
+
+export interface CoinMovement {
+  id: string;
+  type: CoinMovementType;
+  timestamp: string;
+  businessDate: string;
+  coinsDelta: number;
+  displayDelta: string;
+  runningDrawerBalance: number;
+  beforeBalance: number;
+  afterBalance: number;
+  title: string;
+  details?: string;
+  cashierId?: string;
+  cashierName?: string;
+  actorName?: string;
+  amountKobo?: number;
+  receiptNumber?: string;
+  isAfterActiveAnchor: boolean;
+}
+
 export interface AppSettings {
   coinPriceKobo: number; // global price of ONE coin (e.g. 50000 = 500 Naira) — applies to ALL coin games
   coinDrawerOverride?: CoinDrawerOverride | null;

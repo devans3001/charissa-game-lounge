@@ -38,6 +38,8 @@ import {
   CoinCompensation,
   CashierCoinBalance,
   CoinDrawerOverride,
+  CoinMovement,
+  CoinMovementType,
   BankAccount,
   PaymentMethod,
   GameCategory,
@@ -602,16 +604,101 @@ api.patch('/games/:id/status', authenticate, requireAdminOrDeveloper, async (req
   res.json({ game });
 });
 
+// Helper: resolve & authorize sales businessDate (supports backdating missed past sales for Admin/Developer)
+function resolveSalesBusinessDate(
+  rawDate: unknown,
+  req: AuthRequest,
+  todayLagos: string
+): { ok: true; businessDate: string; isBackdated: boolean; timestampIso: string } | { ok: false; status: number; error: string } {
+  const now = new Date();
+  if (rawDate === undefined || rawDate === null || String(rawDate).trim() === '') {
+    return { ok: true, businessDate: todayLagos, isBackdated: false, timestampIso: now.toISOString() };
+  }
+  const clean = String(rawDate).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean) || Number.isNaN(new Date(`${clean}T12:00:00Z`).getTime())) {
+    return { ok: false, status: 400, error: 'Invalid businessDate format. Expected YYYY-MM-DD.' };
+  }
+  if (clean > todayLagos) {
+    return { ok: false, status: 400, error: 'Cannot record a sale for a future date.' };
+  }
+  if (clean < todayLagos) {
+    if (req.user!.role !== 'ADMIN' && req.user!.role !== 'DEVELOPER') {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Only an Admin or Developer can backdate a missed sale to an earlier business date.',
+      };
+    }
+    return {
+      ok: true,
+      businessDate: clean,
+      isBackdated: true,
+      timestampIso: `${clean}T22:59:00.000+01:00`,
+    };
+  }
+  return { ok: true, businessDate: todayLagos, isBackdated: false, timestampIso: now.toISOString() };
+}
+
+// Helper: refresh (and auto-reopen if BALANCED) an existing DailyReconciliation after late/moved sales
+function syncExistingReconciliationForDate(
+  db: Db,
+  date: string,
+  actor: { id: string; name: string },
+  reason: string
+): boolean {
+  const rec = db.reconciliations.find(r => r.businessDate === date);
+  if (!rec) return false;
+
+  const activeTxns = db.transactions.filter(
+    t => t.businessDate === date && t.status !== 'VOIDED'
+  );
+  let recordedCashKobo = 0;
+  let recordedPosKobo = 0;
+  let recordedTransferKobo = 0;
+  for (const t of activeTxns) {
+    if (t.paymentMethod === 'CASH') recordedCashKobo += t.totalAmountKobo;
+    else if (t.paymentMethod === 'POS') recordedPosKobo += t.totalAmountKobo;
+    else if (t.paymentMethod === 'BANK_TRANSFER') recordedTransferKobo += t.totalAmountKobo;
+  }
+  const recordedTotalKobo = recordedCashKobo + recordedPosKobo + recordedTransferKobo;
+
+  rec.recordedCashKobo = recordedCashKobo;
+  rec.recordedPosKobo = recordedPosKobo;
+  rec.recordedTransferKobo = recordedTransferKobo;
+  rec.recordedTotalKobo = recordedTotalKobo;
+  rec.transactionCount = activeTxns.length;
+  rec.diffCashKobo = rec.actualCashKobo - recordedCashKobo;
+  rec.diffPosKobo = rec.actualPosKobo - recordedPosKobo;
+  rec.diffTransferKobo = rec.actualTransferKobo - recordedTransferKobo;
+  rec.diffTotalKobo = rec.actualTotalKobo - recordedTotalKobo;
+  rec.updatedAt = new Date().toISOString();
+
+  if (rec.status === 'BALANCED' && (rec.diffTotalKobo !== 0 || rec.diffCashKobo !== 0 || rec.diffPosKobo !== 0 || rec.diffTransferKobo !== 0)) {
+    rec.status = 'REOPENED';
+    rec.reopenedBy = actor.id;
+    rec.reopenedByName = actor.name;
+    rec.reopenReason = reason;
+  }
+  return true;
+}
+
 // ==========================================
 // 3. TRANSACTIONS
 // ==========================================
 
 api.post('/transactions', authenticate, async (req: AuthRequest, res) => {
-  const { gameId, paymentMethod, paymentReference, senderName, quantity = 1, customerName, items } = req.body;
+  const { gameId, paymentMethod, paymentReference, senderName, quantity = 1, customerName, items, businessDate: requestedBusinessDate } = req.body;
 
   const validMethods: PaymentMethod[] = ['CASH', 'POS', 'BANK_TRANSFER'];
   if (!validMethods.includes(paymentMethod)) {
     res.status(400).json({ error: 'Invalid payment method. Must be CASH, POS, or BANK_TRANSFER.' });
+    return;
+  }
+
+  const todayLagos = getLagosDateString(new Date());
+  const dateResolution = resolveSalesBusinessDate(requestedBusinessDate, req, todayLagos);
+  if (!dateResolution.ok) {
+    res.status(dateResolution.status).json({ error: dateResolution.error });
     return;
   }
 
@@ -636,9 +723,33 @@ api.post('/transactions', authenticate, async (req: AuthRequest, res) => {
   let snapshotCoins: number | undefined;
   let snapshotCoinPrice: number | undefined;
 
+  let coinPackTotalQty = 0;
+
   if (Array.isArray(items) && items.length > 0) {
     for (const it of items) {
       if (!it.gameId) continue;
+
+      if (it.gameId === 'coin_pack') {
+        const qty = Math.max(1, Math.min(500, parseInt(it.quantity || 1, 10) || 1));
+        const itemTotal = coinPriceNow * qty;
+        totalAmountKobo += itemTotal;
+        totalQuantity += qty;
+        coinPackTotalQty += qty;
+
+        transactionItems.push({
+          id: `txn_item_${crypto.randomUUID()}`,
+          gameId: 'coin_pack',
+          gameName: 'Prepaid Game Coins',
+          gameCategory: 'COIN_GAME',
+          quantity: qty,
+          unitPriceKobo: coinPriceNow,
+          totalAmountKobo: itemTotal,
+          coinsRequiredSnapshot: 1,
+          pricePerCoinKoboSnapshot: coinPriceNow,
+        });
+        continue;
+      }
+
       const game = db.games.find(g => g.id === it.gameId);
       if (!game) continue;
       if (!game.isActive) {
@@ -668,6 +779,22 @@ api.post('/transactions', authenticate, async (req: AuthRequest, res) => {
     if (transactionItems.length === 0) {
       res.status(400).json({ error: 'Please select at least one valid game.' });
       return;
+    }
+
+    if (coinPackTotalQty > 0) {
+      const balance = computeCoinBalance(db, req.user!.id, req.user!.name);
+      if (balance.expectedRemainingCoins <= 0) {
+        res.status(400).json({
+          error: 'No coins left in drawer float. Allocate coins before selling prepaid coins.',
+        });
+        return;
+      }
+      if (coinPackTotalQty > balance.expectedRemainingCoins) {
+        res.status(400).json({
+          error: `Not enough coins in drawer — only ${balance.expectedRemainingCoins} left.`,
+        });
+        return;
+      }
     }
 
     const first = transactionItems[0];
@@ -723,7 +850,7 @@ api.post('/transactions', authenticate, async (req: AuthRequest, res) => {
   }
 
   const now = new Date();
-  const businessDate = getLagosDateString(now);
+  const businessDate = dateResolution.businessDate;
 
   const seq = await allocateReceiptSeq();
   const receiptNumber = `GL-${businessDate.replace(/-/g, '')}-${seq}`;
@@ -753,12 +880,20 @@ api.post('/transactions', authenticate, async (req: AuthRequest, res) => {
     cashierId: req.user!.id,
     cashierName: req.user!.name,
     status: 'COMPLETED',
-    timestamp: now.toISOString(),
+    timestamp: dateResolution.timestampIso,
     businessDate,
     createdAt: now.toISOString(),
   };
 
   db.transactions.unshift(newTxn);
+  if (dateResolution.isBackdated) {
+    syncExistingReconciliationForDate(
+      db,
+      businessDate,
+      { id: req.user!.id, name: req.user!.name },
+      `Auto-reopened due to late/backdated sale ${receiptNumber}`
+    );
+  }
   await saveDb(db);
 
   await addAuditLog(
@@ -776,7 +911,10 @@ api.post('/transactions', authenticate, async (req: AuthRequest, res) => {
         senderName: newTxn.senderName,
         paymentReference: newTxn.paymentReference,
         cashierName: newTxn.cashierName,
+        businessDate: newTxn.businessDate,
+        isBackdated: dateResolution.isBackdated,
       },
+      reason: dateResolution.isBackdated ? `Backdated missed sale entered for ${businessDate}` : undefined,
     }
   );
 
@@ -787,7 +925,7 @@ api.post('/transactions', authenticate, async (req: AuthRequest, res) => {
 // (max 100 per sale), no game named. Deducts N from the cashier's float via
 // the standard soldCoins path (coinsRequiredSnapshot = N on a COIN_GAME item).
 api.post('/transactions/quick-coins', authenticate, async (req: AuthRequest, res) => {
-  const { coins, paymentMethod, paymentReference, senderName, customerName } = req.body;
+  const { coins, paymentMethod, paymentReference, senderName, customerName, businessDate: requestedBusinessDate } = req.body;
 
   const coinCount = parseInt(coins, 10);
   if (!Number.isFinite(coinCount) || coinCount < 1 || coinCount > 100) {
@@ -798,6 +936,13 @@ api.post('/transactions/quick-coins', authenticate, async (req: AuthRequest, res
   const validMethods: PaymentMethod[] = ['CASH', 'POS', 'BANK_TRANSFER'];
   if (!validMethods.includes(paymentMethod)) {
     res.status(400).json({ error: 'Invalid payment method. Must be CASH, POS, or BANK_TRANSFER.' });
+    return;
+  }
+
+  const todayLagos = getLagosDateString(new Date());
+  const dateResolution = resolveSalesBusinessDate(requestedBusinessDate, req, todayLagos);
+  if (!dateResolution.ok) {
+    res.status(dateResolution.status).json({ error: dateResolution.error });
     return;
   }
 
@@ -830,7 +975,7 @@ api.post('/transactions/quick-coins', authenticate, async (req: AuthRequest, res
   }
 
   const now = new Date();
-  const businessDate = getLagosDateString(now);
+  const businessDate = dateResolution.businessDate;
 
   const seq = await allocateReceiptSeq();
   const receiptNumber = `GL-${businessDate.replace(/-/g, '')}-${seq}`;
@@ -873,12 +1018,20 @@ api.post('/transactions/quick-coins', authenticate, async (req: AuthRequest, res
     cashierId: req.user!.id,
     cashierName: req.user!.name,
     status: 'COMPLETED',
-    timestamp: now.toISOString(),
+    timestamp: dateResolution.timestampIso,
     businessDate,
     createdAt: now.toISOString(),
   };
 
   db.transactions.unshift(newTxn);
+  if (dateResolution.isBackdated) {
+    syncExistingReconciliationForDate(
+      db,
+      businessDate,
+      { id: req.user!.id, name: req.user!.name },
+      `Auto-reopened due to late/backdated quick coin sale ${receiptNumber}`
+    );
+  }
   await saveDb(db);
 
   await addAuditLog(
@@ -894,8 +1047,12 @@ api.post('/transactions/quick-coins', authenticate, async (req: AuthRequest, res
         totalAmountKobo: newTxn.totalAmountKobo,
         paymentMethod: newTxn.paymentMethod,
         cashierName: newTxn.cashierName,
+        businessDate: newTxn.businessDate,
+        isBackdated: dateResolution.isBackdated,
       },
-      reason: `Quick coin sale: ${coinCount} prepaid coins`,
+      reason: dateResolution.isBackdated
+        ? `Backdated quick coin sale: ${coinCount} prepaid coins for ${businessDate}`
+        : `Quick coin sale: ${coinCount} prepaid coins`,
     }
   );
 
@@ -1130,6 +1287,95 @@ api.post('/transactions/:id/correct', authenticate, requireAdminOrDeveloper, asy
   res.json({ transaction: txn });
 });
 
+// Admin & Developer: move a transaction to a different past/today business date
+// (useful when a sale was logged late on the next day and needs moving back)
+api.patch('/transactions/:id/business-date', authenticate, requireAdminOrDeveloper, async (req: AuthRequest, res) => {
+  const { businessDate, reason } = req.body;
+  const cleanDate = typeof businessDate === 'string' ? businessDate.trim() : '';
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    res.status(400).json({ error: 'Valid sales date (YYYY-MM-DD) is required.' });
+    return;
+  }
+
+  const parsedCheck = new Date(`${cleanDate}T12:00:00Z`);
+  if (Number.isNaN(parsedCheck.getTime()) || parsedCheck.toISOString().slice(0, 10) !== cleanDate) {
+    res.status(400).json({ error: 'Invalid calendar date provided.' });
+    return;
+  }
+
+  const todayLagos = getLagosDateString(new Date());
+  if (cleanDate > todayLagos) {
+    res.status(400).json({ error: 'Cannot move a transaction to a future date.' });
+    return;
+  }
+
+  const db = await readDb();
+  const txn = db.transactions.find(t => t.id === req.params.id);
+  if (!txn) {
+    res.status(404).json({ error: 'Transaction not found' });
+    return;
+  }
+
+  if (txn.status === 'VOIDED') {
+    res.status(400).json({ error: 'Cannot move a voided transaction to another sales date.' });
+    return;
+  }
+
+  if (txn.businessDate === cleanDate) {
+    res.status(400).json({ error: `Transaction ${txn.receiptNumber} is already recorded on ${cleanDate}.` });
+    return;
+  }
+
+  const oldDate = txn.businessDate;
+  const oldTimestamp = txn.timestamp;
+  const trimmedReason = typeof reason === 'string' && reason.trim()
+    ? reason.trim()
+    : `Moved sales date from ${oldDate} to ${cleanDate}`;
+
+  txn.businessDate = cleanDate;
+  txn.timestamp = cleanDate === todayLagos
+    ? new Date().toISOString()
+    : `${cleanDate}T22:59:00.000+01:00`;
+
+  syncExistingReconciliationForDate(
+    db,
+    oldDate,
+    { id: req.user!.id, name: req.user!.name },
+    `Auto-reopened: receipt ${txn.receiptNumber} moved to ${cleanDate}`
+  );
+  syncExistingReconciliationForDate(
+    db,
+    cleanDate,
+    { id: req.user!.id, name: req.user!.name },
+    `Auto-reopened: receipt ${txn.receiptNumber} moved from ${oldDate}`
+  );
+
+  await saveDb(db);
+
+  await addAuditLog(
+    { id: req.user!.id, name: req.user!.name, role: req.user!.role },
+    'TRANSACTION_DATE_CHANGED',
+    'TRANSACTION',
+    txn.id,
+    {
+      previousValues: {
+        receiptNumber: txn.receiptNumber,
+        businessDate: oldDate,
+        timestamp: oldTimestamp,
+      },
+      newValues: {
+        receiptNumber: txn.receiptNumber,
+        businessDate: txn.businessDate,
+        timestamp: txn.timestamp,
+      },
+      reason: trimmedReason,
+    }
+  );
+
+  res.json({ transaction: txn });
+});
+
 // Cashier request correction workflow
 api.post('/transactions/:id/request-correction', authenticate, async (req: AuthRequest, res) => {
   const { reason, requestedAction = 'VOID', proposedPaymentMethod } = req.body;
@@ -1327,6 +1573,27 @@ api.post('/tabs', authenticate, async (req: AuthRequest, res) => {
   if (Array.isArray(items)) {
     for (const it of items) {
       if (!it.gameId) continue;
+
+      if (it.gameId === 'coin_pack') {
+        const qty = Math.max(1, Math.min(500, parseInt(it.quantity || 1, 10) || 1));
+        const itemTotalKobo = tabCoinPrice * qty;
+        totalKobo += itemTotalKobo;
+
+        processedItems.push({
+          id: `tab_item_${crypto.randomUUID()}`,
+          gameId: 'coin_pack',
+          gameName: 'Prepaid Game Coins',
+          gameCategory: 'COIN_GAME',
+          quantity: qty,
+          unitPriceKobo: tabCoinPrice,
+          totalAmountKobo: itemTotalKobo,
+          coinsRequiredSnapshot: 1,
+          pricePerCoinKoboSnapshot: tabCoinPrice,
+          addedAt: new Date().toISOString(),
+        });
+        continue;
+      }
+
       const game = db.games.find(g => g.id === it.gameId);
       if (!game) continue;
       const qty = Math.max(1, parseInt(it.quantity || 1, 10));
@@ -1437,6 +1704,31 @@ api.put('/tabs/:id', authenticate, async (req: AuthRequest, res) => {
 
     for (const it of items) {
       if (!it.gameId) continue;
+
+      if (it.gameId === 'coin_pack') {
+        const qty = Math.max(1, Math.min(500, parseInt(it.quantity || 1, 10) || 1));
+        const prev = it.id ? prevById.get(it.id) : undefined;
+        const unitPriceKobo = prev && prev.gameId === 'coin_pack' ? prev.unitPriceKobo : liveCoinPrice;
+        const coinsSnap = prev && prev.gameId === 'coin_pack' ? (prev.coinsRequiredSnapshot ?? 1) : 1;
+        const coinPriceSnap = prev && prev.gameId === 'coin_pack' ? (prev.pricePerCoinKoboSnapshot ?? liveCoinPrice) : liveCoinPrice;
+        const itemTotalKobo = unitPriceKobo * qty;
+        totalKobo += itemTotalKobo;
+
+        processedItems.push({
+          id: it.id || `tab_item_${crypto.randomUUID()}`,
+          gameId: 'coin_pack',
+          gameName: 'Prepaid Game Coins',
+          gameCategory: 'COIN_GAME',
+          quantity: qty,
+          unitPriceKobo,
+          totalAmountKobo: itemTotalKobo,
+          coinsRequiredSnapshot: coinsSnap,
+          pricePerCoinKoboSnapshot: coinPriceSnap,
+          addedAt: it.addedAt || new Date().toISOString(),
+        });
+        continue;
+      }
+
       const game = db.games.find(g => g.id === it.gameId);
       if (!game) continue;
       const qty = Math.max(1, parseInt(it.quantity || 1, 10));
@@ -1531,11 +1823,18 @@ api.delete('/tabs/:id', authenticate, async (req: AuthRequest, res) => {
 
 // Settle and checkout customer tab (processes payment, records transaction in ledger)
 api.post('/tabs/:id/checkout', authenticate, async (req: AuthRequest, res) => {
-  const { paymentMethod, paymentReference, senderName } = req.body;
+  const { paymentMethod, paymentReference, senderName, businessDate: requestedBusinessDate } = req.body;
 
   const validMethods: PaymentMethod[] = ['CASH', 'POS', 'BANK_TRANSFER'];
   if (!validMethods.includes(paymentMethod)) {
     res.status(400).json({ error: 'Valid payment method (CASH, POS, BANK_TRANSFER) is required.' });
+    return;
+  }
+
+  const todayLagos = getLagosDateString(new Date());
+  const dateResolution = resolveSalesBusinessDate(requestedBusinessDate, req, todayLagos);
+  if (!dateResolution.ok) {
+    res.status(dateResolution.status).json({ error: dateResolution.error });
     return;
   }
 
@@ -1564,8 +1863,27 @@ api.post('/tabs/:id/checkout', authenticate, async (req: AuthRequest, res) => {
     return;
   }
 
+  const coinPackTotalQty = tab.items
+    .filter(i => i.gameId === 'coin_pack')
+    .reduce((s, i) => s + (i.quantity || 1), 0);
+  if (coinPackTotalQty > 0) {
+    const balance = computeCoinBalance(db, req.user!.id, req.user!.name);
+    if (balance.expectedRemainingCoins <= 0) {
+      res.status(400).json({
+        error: 'No coins left in drawer float. Allocate coins before selling prepaid coins.',
+      });
+      return;
+    }
+    if (coinPackTotalQty > balance.expectedRemainingCoins) {
+      res.status(400).json({
+        error: `Not enough coins in drawer — only ${balance.expectedRemainingCoins} left.`,
+      });
+      return;
+    }
+  }
+
   const now = new Date();
-  const businessDate = getLagosDateString(now);
+  const businessDate = dateResolution.businessDate;
 
   const seq = await allocateReceiptSeq();
   const receiptNumber = `GL-${businessDate.replace(/-/g, '')}-${seq}`;
@@ -1612,7 +1930,7 @@ api.post('/tabs/:id/checkout', authenticate, async (req: AuthRequest, res) => {
     cashierId: req.user!.id,
     cashierName: req.user!.name,
     status: 'COMPLETED',
-    timestamp: now.toISOString(),
+    timestamp: dateResolution.timestampIso,
     businessDate,
     createdAt: now.toISOString(),
   };
@@ -1626,6 +1944,15 @@ api.post('/tabs/:id/checkout', authenticate, async (req: AuthRequest, res) => {
   tab.senderName = senderName ? senderName.trim() : undefined;
   tab.receiptNumber = receiptNumber;
   tab.transactionId = transactionId;
+
+  if (dateResolution.isBackdated) {
+    syncExistingReconciliationForDate(
+      db,
+      businessDate,
+      { id: req.user!.id, name: req.user!.name },
+      `Auto-reopened due to late/backdated tab checkout ${receiptNumber}`
+    );
+  }
 
   await saveDb(db);
 
@@ -1643,7 +1970,10 @@ api.post('/tabs/:id/checkout', authenticate, async (req: AuthRequest, res) => {
         totalAmountKobo: tab.totalAmountKobo,
         paymentMethod,
         cashierName: req.user!.name,
+        businessDate: newTxn.businessDate,
+        isBackdated: dateResolution.isBackdated,
       },
+      reason: dateResolution.isBackdated ? `Backdated tab checkout entered for ${businessDate}` : undefined,
     }
   );
 
@@ -3168,9 +3498,34 @@ function computeActiveCoinPool(db: Db): {
   isOverridden: boolean;
   override: CoinDrawerOverride | null;
   calculatedRemainingBeforeOverride: number;
+  todaySoldCoins: number;
+  todayAllocatedCoins: number;
+  allTimeSoldCoins: number;
+  allTimeAllocatedCoins: number;
+  poolStartAt: string | null;
+  poolAllocatedCoins: number;
+  poolSoldCoins: number;
+  poolVoidedLostCoins: number;
+  poolCompensatedCoins: number;
 } {
+  const todayLagos = getLagosDateString(new Date());
   const activeAllocations = db.coinAllocations.filter(a => a.status === 'ACTIVE');
   const totalAllocated = activeAllocations.reduce((s, a) => s + a.initialCoins, 0);
+
+  const allTimeAllocatedCoins = db.coinAllocations.reduce((s, a) => s + a.initialCoins, 0);
+  const todayAllocatedCoins = db.coinAllocations
+    .filter(a => a.businessDate === todayLagos)
+    .reduce((s, a) => s + a.initialCoins, 0);
+
+  let allTimeSoldCoins = 0;
+  let todaySoldCoins = 0;
+  for (const t of db.transactions) {
+    if (t.status === 'VOIDED') continue;
+    const coins = countCoinsInTxn(t);
+    if (coins <= 0) continue;
+    allTimeSoldCoins += coins;
+    if (t.businessDate === todayLagos) todaySoldCoins += coins;
+  }
 
   const closedAllocations = db.coinAllocations.filter(a => a.status === 'CLOSED');
   let cutoffTime = 0;
@@ -3190,6 +3545,7 @@ function computeActiveCoinPool(db: Db): {
       cutoffTime = earliestActive;
     }
   }
+  const poolStartAt = cutoffTime > 0 ? new Date(cutoffTime).toISOString() : null;
 
   let totalSold = 0;
   let totalVoidedReturned = 0;
@@ -3267,6 +3623,15 @@ function computeActiveCoinPool(db: Db): {
         isOverridden: true,
         override: activeOverride,
         calculatedRemainingBeforeOverride: normalRemaining,
+        todaySoldCoins,
+        todayAllocatedCoins,
+        allTimeSoldCoins,
+        allTimeAllocatedCoins,
+        poolStartAt,
+        poolAllocatedCoins: totalAllocated,
+        poolSoldCoins: totalSold,
+        poolVoidedLostCoins: totalVoidedLost,
+        poolCompensatedCoins: totalCompensated,
       };
     }
   }
@@ -3282,6 +3647,15 @@ function computeActiveCoinPool(db: Db): {
     isOverridden: false,
     override: null,
     calculatedRemainingBeforeOverride: normalRemaining,
+    todaySoldCoins,
+    todayAllocatedCoins,
+    allTimeSoldCoins,
+    allTimeAllocatedCoins,
+    poolStartAt,
+    poolAllocatedCoins: totalAllocated,
+    poolSoldCoins: totalSold,
+    poolVoidedLostCoins: totalVoidedLost,
+    poolCompensatedCoins: totalCompensated,
   };
 }
 
@@ -3447,6 +3821,15 @@ api.get('/coin-balances', authenticate, async (req: AuthRequest, res) => {
       isOverridden: activePool.isOverridden,
       override: activePool.override,
       calculatedRemainingBeforeOverride: activePool.calculatedRemainingBeforeOverride,
+      todaySoldCoins: activePool.todaySoldCoins,
+      todayAllocatedCoins: activePool.todayAllocatedCoins,
+      allTimeSoldCoins: activePool.allTimeSoldCoins,
+      allTimeAllocatedCoins: activePool.allTimeAllocatedCoins,
+      poolStartAt: activePool.poolStartAt,
+      poolAllocatedCoins: activePool.poolAllocatedCoins,
+      poolSoldCoins: activePool.poolSoldCoins,
+      poolVoidedLostCoins: activePool.poolVoidedLostCoins,
+      poolCompensatedCoins: activePool.poolCompensatedCoins,
     },
     startDate,
     endDate,
@@ -3515,6 +3898,15 @@ api.post('/coin-vault/override', authenticate, requireDeveloper, async (req: Aut
       isOverridden: updatedPool.isOverridden,
       override: updatedPool.override,
       calculatedRemainingBeforeOverride: updatedPool.calculatedRemainingBeforeOverride,
+      todaySoldCoins: updatedPool.todaySoldCoins,
+      todayAllocatedCoins: updatedPool.todayAllocatedCoins,
+      allTimeSoldCoins: updatedPool.allTimeSoldCoins,
+      allTimeAllocatedCoins: updatedPool.allTimeAllocatedCoins,
+      poolStartAt: updatedPool.poolStartAt,
+      poolAllocatedCoins: updatedPool.poolAllocatedCoins,
+      poolSoldCoins: updatedPool.poolSoldCoins,
+      poolVoidedLostCoins: updatedPool.poolVoidedLostCoins,
+      poolCompensatedCoins: updatedPool.poolCompensatedCoins,
     },
   });
 });
@@ -3560,7 +3952,366 @@ api.delete('/coin-vault/override', authenticate, requireDeveloper, async (req: A
       isOverridden: updatedPool.isOverridden,
       override: updatedPool.override,
       calculatedRemainingBeforeOverride: updatedPool.calculatedRemainingBeforeOverride,
+      todaySoldCoins: updatedPool.todaySoldCoins,
+      todayAllocatedCoins: updatedPool.todayAllocatedCoins,
+      allTimeSoldCoins: updatedPool.allTimeSoldCoins,
+      allTimeAllocatedCoins: updatedPool.allTimeAllocatedCoins,
+      poolStartAt: updatedPool.poolStartAt,
+      poolAllocatedCoins: updatedPool.poolAllocatedCoins,
+      poolSoldCoins: updatedPool.poolSoldCoins,
+      poolVoidedLostCoins: updatedPool.poolVoidedLostCoins,
+      poolCompensatedCoins: updatedPool.poolCompensatedCoins,
     },
+  });
+});
+
+// Unified paginated Coin Movement Ledger (Allocations, Coin Sales, Voids, Lost/Outage, Overrides)
+api.get('/coin-vault/movements', authenticate, async (req: AuthRequest, res) => {
+  const db = await readDb();
+  const activePool = computeActiveCoinPool(db);
+
+  const activeAnchorMs = activePool.isOverridden && activePool.override
+    ? new Date(activePool.override.setAt).getTime()
+    : (activePool.poolStartAt ? new Date(activePool.poolStartAt).getTime() : 0);
+
+  // Determine closed-shift reset time if ALL earlier allocations were closed before the active pool
+  const closedAllocations = db.coinAllocations.filter(a => a.status === 'CLOSED');
+  let closedCutoffMs = 0;
+  if (closedAllocations.length > 0) {
+    const latestClosed = [...closedAllocations].sort((a, b) => (b.closedAt || '').localeCompare(a.closedAt || ''))[0];
+    const latestClosedMs = new Date(latestClosed.closedAt || latestClosed.timestamp).getTime();
+    const earliestActiveMs = activePool.activeAllocations
+      .map(a => new Date(a.timestamp).getTime())
+      .filter(t => Number.isFinite(t))
+      .sort((a, b) => a - b)[0];
+    if (!Number.isFinite(earliestActiveMs) || earliestActiveMs >= latestClosedMs) {
+      closedCutoffMs = latestClosedMs;
+    }
+  }
+
+  interface RawCoinEvent {
+    id: string;
+    type: CoinMovementType;
+    timestamp: string;
+    businessDate: string;
+    coinsDelta: number;
+    overrideTargetCoins?: number;
+    resetPoolToZero?: boolean;
+    title: string;
+    details?: string;
+    cashierId?: string;
+    cashierName?: string;
+    actorName?: string;
+    amountKobo?: number;
+    receiptNumber?: string;
+  }
+
+  const rawEvents: RawCoinEvent[] = [];
+
+  // 1. Allocations & shift closures
+  for (const a of db.coinAllocations) {
+    rawEvents.push({
+      id: `mov_alloc_${a.id}`,
+      type: 'ALLOCATION',
+      timestamp: a.timestamp,
+      businessDate: a.businessDate,
+      coinsDelta: a.initialCoins,
+      title: `Bulk Coin Float Allocated to ${a.cashierName}`,
+      details: [a.status === 'CLOSED' ? 'Shift closed' : 'Active float', a.notes].filter(Boolean).join(' · '),
+      cashierId: a.cashierId,
+      cashierName: a.cashierName,
+      actorName: a.allocatedByName,
+    });
+
+    if (a.status === 'CLOSED' && a.closedAt) {
+      const closedMs = new Date(a.closedAt).getTime();
+      const diffTxt = a.discrepancyCoins !== undefined
+        ? ` (Diff: ${a.discrepancyCoins > 0 ? '+' : ''}${a.discrepancyCoins})`
+        : '';
+      rawEvents.push({
+        id: `mov_close_${a.id}`,
+        type: 'ALLOCATION_CLOSED',
+        timestamp: a.closedAt,
+        businessDate: getLagosDateString(new Date(a.closedAt)),
+        coinsDelta: 0,
+        resetPoolToZero: closedCutoffMs > 0 && closedMs === closedCutoffMs,
+        title: `Shift Float Closed — ${a.cashierName}`,
+        details: `Physical count: ${a.actualRemainingCoins ?? 0} coin(s)${diffTxt}${a.closeNotes ? ` · ${a.closeNotes}` : ''}`,
+        cashierId: a.cashierId,
+        cashierName: a.cashierName,
+        actorName: a.closedByName || a.allocatedByName,
+      });
+    }
+  }
+
+  // 2. Coin transactions (sales & voided coin sales)
+  for (const t of db.transactions) {
+    const coins = countCoinsInTxn(t);
+    if (coins <= 0) continue;
+
+    let itemSummary = t.gameName;
+    if (Array.isArray(t.items) && t.items.length > 0) {
+      const coinItems = t.items.filter(it => it.gameCategory === 'COIN_GAME');
+      if (coinItems.length > 0) {
+        itemSummary = coinItems
+          .map(it => {
+            if (it.gameId === 'coin_pack') {
+              return `Prepaid Coins × ${it.quantity}`;
+            }
+            const totalItemCoins = (it.coinsRequiredSnapshot || 0) * it.quantity;
+            return `${it.gameName} × ${it.quantity} (${totalItemCoins} coins)`;
+          })
+          .join(', ');
+      }
+    }
+
+    const payLabel = t.paymentMethod === 'BANK_TRANSFER' ? 'Transfer' : t.paymentMethod;
+
+    if (t.status === 'VOIDED') {
+      if (t.coinsReturnedToDrawer === true) {
+        rawEvents.push({
+          id: `mov_txn_${t.id}`,
+          type: 'VOID_RETURNED',
+          timestamp: t.timestamp,
+          businessDate: t.businessDate,
+          coinsDelta: 0,
+          title: `Voided Sale — ${coins} Coin(s) Returned`,
+          details: `${t.receiptNumber} · ${itemSummary}${t.customerName ? ` · ${t.customerName}` : ''}${t.voidReason ? ` · Reason: "${t.voidReason}"` : ''}`,
+          cashierId: t.cashierId,
+          cashierName: t.cashierName,
+          actorName: t.voidedByName || t.cashierName,
+          receiptNumber: t.receiptNumber,
+        });
+      } else {
+        rawEvents.push({
+          id: `mov_txn_${t.id}`,
+          type: 'VOID_LOST',
+          timestamp: t.timestamp,
+          businessDate: t.businessDate,
+          coinsDelta: -coins,
+          title: `Voided Sale — Coins Not Returned`,
+          details: `${t.receiptNumber} · ${itemSummary}${t.customerName ? ` · ${t.customerName}` : ''}${t.voidReason ? ` · Reason: "${t.voidReason}"` : ''}`,
+          cashierId: t.cashierId,
+          cashierName: t.cashierName,
+          actorName: t.voidedByName || t.cashierName,
+          receiptNumber: t.receiptNumber,
+        });
+      }
+    } else {
+      rawEvents.push({
+        id: `mov_txn_${t.id}`,
+        type: 'SALE',
+        timestamp: t.timestamp,
+        businessDate: t.businessDate,
+        coinsDelta: -coins,
+        title: itemSummary,
+        details: `${t.receiptNumber}${t.customerName ? ` · ${t.customerName}` : ''} · ${payLabel}`,
+        cashierId: t.cashierId,
+        cashierName: t.cashierName,
+        actorName: t.cashierName,
+        amountKobo: t.totalAmountKobo,
+        receiptNumber: t.receiptNumber,
+      });
+    }
+  }
+
+  // 3. Power-outage / fault lost coins
+  for (const c of db.coinCompensations) {
+    rawEvents.push({
+      id: `mov_comp_${c.id}`,
+      type: 'COMPENSATION',
+      timestamp: c.timestamp,
+      businessDate: c.businessDate,
+      coinsDelta: -c.coinsIssued,
+      title: `Outage / Fault Replacement — ${c.gameName}`,
+      details: `Customer: ${c.customerName} · "${c.reason}"${c.notes ? ` · ${c.notes}` : ''}`,
+      cashierId: c.cashierId,
+      cashierName: c.cashierName,
+      actorName: c.cashierName,
+    });
+  }
+
+  // 4. Developer drawer overrides & clears from audit logs (plus active override safety fallback)
+  const seenOverrideTimes = new Set<string>();
+  for (const log of db.auditLogs) {
+    if (log.action === 'COIN_DRAWER_OVERRIDDEN') {
+      const target = Number(log.newValues?.remainingCoins);
+      if (!Number.isFinite(target)) continue;
+      seenOverrideTimes.add(log.timestamp);
+      rawEvents.push({
+        id: `mov_ovr_${log.id}`,
+        type: 'OVERRIDE',
+        timestamp: log.timestamp,
+        businessDate: log.businessDate,
+        coinsDelta: 0,
+        overrideTargetCoins: target,
+        title: `Developer Override — Drawer Set to ${target} Coin(s)`,
+        details: log.reason || 'Manual balance correction',
+        actorName: log.actorName,
+      });
+    } else if (log.action === 'COIN_DRAWER_OVERRIDE_CLEARED') {
+      rawEvents.push({
+        id: `mov_ovr_clr_${log.id}`,
+        type: 'OVERRIDE_CLEARED',
+        timestamp: log.timestamp,
+        businessDate: log.businessDate,
+        coinsDelta: 0,
+        title: 'Developer Override Cleared — Reverted to Auto Count',
+        details: log.reason || 'Reverted to automatic allocation calculation',
+        actorName: log.actorName,
+      });
+    }
+  }
+
+  if (
+    activePool.isOverridden &&
+    activePool.override &&
+    !seenOverrideTimes.has(activePool.override.setAt)
+  ) {
+    rawEvents.push({
+      id: 'mov_ovr_active_setting',
+      type: 'OVERRIDE',
+      timestamp: activePool.override.setAt,
+      businessDate: activePool.override.businessDate,
+      coinsDelta: 0,
+      overrideTargetCoins: activePool.override.coins,
+      title: `Developer Override — Drawer Set to ${activePool.override.coins} Coin(s)`,
+      details: activePool.override.reason || 'Manual balance correction',
+      actorName: activePool.override.setByName,
+    });
+  }
+
+  // Sort oldest -> newest to compute exact running balance at each step
+  rawEvents.sort((a, b) => {
+    const diff = new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime();
+    if (diff !== 0) return diff;
+    return a.id.localeCompare(b.id);
+  });
+
+  let underlyingRunning = 0;
+  let effectiveRunning = 0;
+  const computedChronological: CoinMovement[] = rawEvents.map(ev => {
+    const evTime = new Date(ev.timestamp).getTime();
+    const isAfterActiveAnchor = activeAnchorMs > 0
+      ? (activePool.isOverridden ? evTime > activeAnchorMs || ev.type === 'OVERRIDE' : evTime >= activeAnchorMs)
+      : true;
+
+    const beforeBalance = effectiveRunning;
+    let delta = ev.coinsDelta;
+    let displayDelta = delta > 0 ? `+${delta}` : delta < 0 ? `${delta}` : '0';
+
+    if (ev.type === 'ALLOCATION') {
+      underlyingRunning += ev.coinsDelta;
+      effectiveRunning += ev.coinsDelta;
+    } else if (ev.type === 'SALE' || ev.type === 'VOID_LOST' || ev.type === 'COMPENSATION') {
+      const prevEff = effectiveRunning;
+      underlyingRunning = Math.max(0, underlyingRunning + ev.coinsDelta);
+      effectiveRunning = Math.max(0, effectiveRunning + ev.coinsDelta);
+      delta = effectiveRunning - prevEff;
+      displayDelta = delta < 0 ? `${delta}` : `${ev.coinsDelta}`;
+    } else if (ev.type === 'ALLOCATION_CLOSED') {
+      if (ev.resetPoolToZero) {
+        underlyingRunning = 0;
+        effectiveRunning = 0;
+      }
+      displayDelta = 'Counted';
+    } else if (ev.type === 'OVERRIDE' && ev.overrideTargetCoins !== undefined) {
+      effectiveRunning = ev.overrideTargetCoins;
+      delta = effectiveRunning - beforeBalance;
+      const diffLabel = delta > 0 ? `+${delta}` : `${delta}`;
+      displayDelta = `Set ${effectiveRunning} (${diffLabel})`;
+    } else if (ev.type === 'OVERRIDE_CLEARED') {
+      effectiveRunning = underlyingRunning;
+      delta = effectiveRunning - beforeBalance;
+      const diffLabel = delta > 0 ? `+${delta}` : `${delta}`;
+      displayDelta = `Reverted (${diffLabel})`;
+    }
+
+    return {
+      id: ev.id,
+      type: ev.type,
+      timestamp: ev.timestamp,
+      businessDate: ev.businessDate,
+      coinsDelta: delta,
+      displayDelta,
+      runningDrawerBalance: effectiveRunning,
+      beforeBalance,
+      afterBalance: effectiveRunning,
+      title: ev.title,
+      details: ev.details,
+      cashierId: ev.cashierId,
+      cashierName: ev.cashierName,
+      actorName: ev.actorName,
+      amountKobo: ev.amountKobo,
+      receiptNumber: ev.receiptNumber,
+      isAfterActiveAnchor,
+    };
+  });
+
+  // Display newest first
+  let visibleList = computedChronological.reverse();
+
+  // Cashiers only see their own coin events + drawer override events
+  if (req.user!.role === 'CASHIER') {
+    visibleList = visibleList.filter(
+      m => m.cashierId === req.user!.id || m.type === 'OVERRIDE' || m.type === 'OVERRIDE_CLEARED'
+    );
+  }
+
+  const countsByCategory = {
+    all: visibleList.length,
+    sales: visibleList.filter(m => m.type === 'SALE').length,
+    allocations: visibleList.filter(m => m.type === 'ALLOCATION' || m.type === 'ALLOCATION_CLOSED').length,
+    overrides: visibleList.filter(m => m.type === 'OVERRIDE' || m.type === 'OVERRIDE_CLEARED').length,
+    lostVoid: visibleList.filter(
+      m => m.type === 'COMPENSATION' || m.type === 'VOID_LOST' || m.type === 'VOID_RETURNED'
+    ).length,
+  };
+
+  // Optional filters
+  const typeFilter = (req.query.type as string) || 'ALL';
+  if (typeFilter && typeFilter !== 'ALL') {
+    if (typeFilter === 'SALE') visibleList = visibleList.filter(m => m.type === 'SALE');
+    else if (typeFilter === 'ALLOCATION') visibleList = visibleList.filter(m => m.type === 'ALLOCATION' || m.type === 'ALLOCATION_CLOSED');
+    else if (typeFilter === 'OVERRIDE') visibleList = visibleList.filter(m => m.type === 'OVERRIDE' || m.type === 'OVERRIDE_CLEARED');
+    else if (typeFilter === 'LOST_VOID') visibleList = visibleList.filter(m => m.type === 'COMPENSATION' || m.type === 'VOID_LOST' || m.type === 'VOID_RETURNED');
+    else visibleList = visibleList.filter(m => m.type === typeFilter);
+  }
+
+  if (req.query.cashierId && req.user!.role !== 'CASHIER') {
+    visibleList = visibleList.filter(m => m.cashierId === req.query.cashierId);
+  }
+  if (req.query.startDate) {
+    visibleList = visibleList.filter(m => m.businessDate >= (req.query.startDate as string));
+  }
+  if (req.query.endDate) {
+    visibleList = visibleList.filter(m => m.businessDate <= (req.query.endDate as string));
+  }
+  if (req.query.search) {
+    const q = String(req.query.search).toLowerCase().trim();
+    visibleList = visibleList.filter(m =>
+      m.title.toLowerCase().includes(q) ||
+      (m.details && m.details.toLowerCase().includes(q)) ||
+      (m.cashierName && m.cashierName.toLowerCase().includes(q)) ||
+      (m.actorName && m.actorName.toLowerCase().includes(q)) ||
+      (m.receiptNumber && m.receiptNumber.toLowerCase().includes(q))
+    );
+  }
+
+  const page = Math.max(1, parseInt((req.query.page as string) || '1', 10));
+  const limit = Math.max(1, Math.min(100, parseInt((req.query.limit as string) || '15', 10)));
+  const total = visibleList.length;
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const safePage = Math.min(page, totalPages);
+  const paginated = visibleList.slice((safePage - 1) * limit, safePage * limit);
+
+  res.json({
+    movements: paginated,
+    total,
+    page: safePage,
+    limit,
+    totalPages,
+    countsByCategory,
   });
 });
 

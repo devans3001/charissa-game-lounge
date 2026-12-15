@@ -12,6 +12,8 @@ import {
   deleteDoc,
   getDocs,
   collection,
+  query,
+  limit,
   runTransaction,
   setLogLevel,
 } from 'firebase/firestore';
@@ -91,17 +93,19 @@ export async function probeFirestoreRules(): Promise<void> {
   const fsDb = getFirestore();
   const problems: string[] = [];
 
-  for (const probe of RULES_PROBE) {
-    try {
-      if ((probe as any).isDoc) {
-        await getDoc(doc(fsDb, probe.name, 'general'));
-      } else {
-        await getDocs(collection(fsDb, probe.name));
+  await Promise.all(
+    RULES_PROBE.map(async (probe) => {
+      try {
+        if ((probe as any).isDoc) {
+          await getDoc(doc(fsDb, probe.name, 'general'));
+        } else {
+          await getDocs(query(collection(fsDb, probe.name), limit(1)));
+        }
+      } catch (err: any) {
+        problems.push(`  ✗ ${probe.name} — ${probe.hint}: ${err?.message || err}`);
       }
-    } catch (err: any) {
-      problems.push(`  ✗ ${probe.name} — ${probe.hint}: ${err?.message || err}`);
-    }
-  }
+    })
+  );
 
   if (problems.length === 0) {
     console.log('[Firestore] Rules probe OK — all critical collections are reachable.');
@@ -502,7 +506,7 @@ export async function initFirestoreDb(): Promise<void> {
   try {
     const fsDb = getFirestore();
     console.log('[Firestore] Checking users collection...');
-    const usersSnap = await getDocs(collection(fsDb, 'users'));
+    const usersSnap = await getDocs(query(collection(fsDb, 'users'), limit(1)));
 
     if (usersSnap.size === 0) {
       console.log('[Firestore] Empty database — seeding initial catalog and admin account...');

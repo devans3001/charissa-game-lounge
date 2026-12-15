@@ -5,7 +5,7 @@ import { Game, PaymentMethod, Transaction, GameCategory, CustomerTab, CashierCoi
 import { api } from '../lib/api.ts';
 import { queryClient, queryKeys } from '../lib/queryClient.ts';
 import { useAuth } from '../context/AuthContext.tsx';
-import { formatNaira, formatLagosDateTime } from '../lib/utils.ts';
+import { formatNaira, formatLagosDateTime, formatLagosDate, getTodayLagosString } from '../lib/utils.ts';
 import {
   Gamepad2,
   Coins,
@@ -34,7 +34,8 @@ import {
   HelpCircle,
   Landmark,
   Copy,
-  ShoppingCart
+  ShoppingCart,
+  Calendar
 } from 'lucide-react';
 import { GameCatalogSkeleton, GameDataLoadingOverlay, GameInlineLoader } from './game-ui/index.ts';
 
@@ -102,6 +103,18 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
 
   // Mobile POS view tab: 'CATALOG' vs 'CART' (Customer details & checkout)
   const [mobilePosTab, setMobilePosTab] = useState<'CATALOG' | 'CART'>('CATALOG');
+
+  // Missed / late sales date override (Admin & Developer only — cashiers always log today)
+  const canBackdateSales = user?.role === 'ADMIN' || user?.role === 'DEVELOPER';
+  const todayLagos = getTodayLagosString();
+  const yesterdayLagos = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Lagos',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(Date.now() - 86400000));
+  const [salesBusinessDate, setSalesBusinessDate] = useState<string>(todayLagos);
+  const isBackdatedMode = canBackdateSales && salesBusinessDate < todayLagos;
 
   // ---- Live data via TanStack Query (polling + refetch-on-window-focus) ----
   const gamesQuery = useQuery({
@@ -239,6 +252,64 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
   // Grand Total of current customer cart
   const cartGrandTotalKobo = cartItems.reduce((sum, item) => sum + item.totalAmountKobo, 0);
   const totalPlaysCount = cartItems.reduce((sum, item) => sum + item.quantity, 0);
+  const coinPackInCart = cartItems
+    .filter(item => item.gameId === 'coin_pack')
+    .reduce((sum, item) => sum + item.quantity, 0);
+  const remainingCoinsForTab = Math.max(0, coinsRemaining - coinPackInCart);
+
+  // Add prepaid coins directly to the current customer's tab/bill
+  const handleAddQuickCoinsToCart = (coinCount: number) => {
+    setError(null);
+    if (!Number.isFinite(coinCount) || coinCount < 1 || coinCount > 100) {
+      setError('Prepaid coin count must be a whole number between 1 and 100.');
+      return;
+    }
+    if (coinsRemaining <= 0) {
+      setError('You have no coins in your float. Ask the admin to allocate / top up coins before adding coins.');
+      return;
+    }
+    if (coinPackInCart + coinCount > coinsRemaining) {
+      setError(
+        `Not enough coins in drawer — ${coinsRemaining} available${coinPackInCart > 0 ? ` (${coinPackInCart} already in this tab)` : ''}.`
+      );
+      return;
+    }
+
+    setCartItems(prev => {
+      const existingIndex = prev.findIndex(item => item.gameId === 'coin_pack');
+      if (existingIndex >= 0) {
+        const updated = [...prev];
+        const item = updated[existingIndex];
+        const newQty = item.quantity + coinCount;
+        updated[existingIndex] = {
+          ...item,
+          quantity: newQty,
+          unitPriceKobo: coinPriceKobo,
+          totalAmountKobo: coinPriceKobo * newQty,
+          coinsRequiredSnapshot: 1,
+          pricePerCoinKoboSnapshot: coinPriceKobo,
+        };
+        return updated;
+      }
+
+      const newItem: CartItem = {
+        id: `draft_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        gameId: 'coin_pack',
+        gameName: 'Prepaid Game Coins',
+        gameCategory: 'COIN_GAME',
+        quantity: coinCount,
+        unitPriceKobo: coinPriceKobo,
+        totalAmountKobo: coinPriceKobo * coinCount,
+        coinsRequiredSnapshot: 1,
+        pricePerCoinKoboSnapshot: coinPriceKobo,
+      };
+      return [...prev, newItem];
+    });
+
+    showToast(
+      `Added ${coinCount} prepaid coin${coinCount === 1 ? '' : 's'} (${formatNaira(coinCount * coinPriceKobo)}) to current tab.`
+    );
+  };
 
   // Add a game to current customer cart
   const handleAddGameToCart = (game: Game) => {
@@ -276,6 +347,12 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
 
   // Update item quantity
   const handleUpdateQuantity = (itemId: string, delta: number) => {
+    const targetItem = cartItems.find(it => it.id === itemId);
+    if (targetItem && targetItem.gameId === 'coin_pack' && delta > 0 && coinPackInCart + delta > coinsRemaining) {
+      setError(`Only ${coinsRemaining} coin(s) available in drawer.`);
+      return;
+    }
+    setError(null);
     setCartItems(prev => {
       return prev
         .map(item => {
@@ -438,6 +515,7 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
       paymentReference?: string;
       senderName?: string;
       customerName?: string;
+      businessDate?: string;
     }) => api.transactions.quickCoins(vars),
     onSuccess: (res, vars) => {
       // Refresh everything the sale touched — float, ledger, dashboard, shift strip
@@ -446,7 +524,11 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       queryClient.invalidateQueries({ queryKey: ['reconciliation'] });
       queryClient.invalidateQueries({ queryKey: ['shiftStats'] });
-      setSuccessToast(`Sold ${vars.coins} prepaid coins for ${formatNaira(res.transaction.totalAmountKobo)}.`);
+      setSuccessToast(
+        `Sold ${vars.coins} prepaid coins for ${formatNaira(res.transaction.totalAmountKobo)}${
+          vars.businessDate ? ` (logged for ${vars.businessDate})` : ''
+        }.`
+      );
       resetQuickCoins();
     },
     onError: (err: any) => {
@@ -489,6 +571,7 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
         paymentReference: quickPaymentReference.trim() || undefined,
         customerName: effectiveCustomer,
         senderName: effectiveSender,
+        businessDate: isBackdatedMode ? salesBusinessDate : undefined,
       });
     } catch {
       // surfaced through onError
@@ -506,6 +589,7 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
       paymentMethod: PaymentMethod;
       paymentReference?: string;
       senderName?: string;
+      businessDate?: string;
     }): Promise<Transaction> => {
       if (vars.tabId) {
         // First ensure tab is saved with latest cart items
@@ -521,6 +605,7 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
           paymentMethod: vars.paymentMethod,
           paymentReference: vars.paymentReference,
           senderName: vars.senderName,
+          businessDate: vars.businessDate,
         });
         return res.transaction;
       }
@@ -532,6 +617,7 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
         paymentMethod: vars.paymentMethod,
         paymentReference: vars.paymentReference,
         senderName: vars.senderName,
+        businessDate: vars.businessDate,
       });
       return res.transaction;
     },
@@ -586,6 +672,7 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
         paymentMethod,
         paymentReference: paymentReference.trim() || undefined,
         senderName: effectiveSenderName,
+        businessDate: isBackdatedMode ? salesBusinessDate : undefined,
       });
     } catch {
       // surfaced through onError
@@ -658,18 +745,95 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
           </div>
         </div>
 
-        <div className="flex items-center gap-6">
-          <div>
-            <span className="text-[11px] uppercase tracking-wider text-slate-400 block">Today's Settled Sales</span>
-            <span className="text-lg font-bold text-white font-mono">{shiftCount} sales</span>
-          </div>
-          <div className="h-8 w-px bg-slate-800" />
-          <div>
-            <span className="text-[11px] uppercase tracking-wider text-slate-400 block">Total Shift Collected</span>
-            <span className="text-lg font-bold text-emerald-400 font-mono">{formatNaira(shiftTotalKobo)}</span>
+        <div className="flex flex-wrap items-center gap-4 sm:gap-6">
+          {canBackdateSales && (
+            <div className="flex flex-wrap items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2">
+              <Calendar className={`w-4 h-4 shrink-0 ${isBackdatedMode ? 'text-amber-400' : 'text-indigo-400'}`} />
+              <div className="flex flex-col">
+                <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                  Sales Date
+                </span>
+                <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                  <input
+                    type="date"
+                    aria-label="Sales Business Date"
+                    max={todayLagos}
+                    value={salesBusinessDate}
+                    onChange={e => {
+                      if (e.target.value && e.target.value <= todayLagos) {
+                        setSalesBusinessDate(e.target.value);
+                      }
+                    }}
+                    className={`min-w-0 bg-slate-900 border rounded-lg px-2 py-1 text-xs font-mono outline-none ${
+                      isBackdatedMode
+                        ? 'border-amber-500/60 text-amber-300'
+                        : 'border-slate-800 text-slate-200'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setSalesBusinessDate(todayLagos)}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                      salesBusinessDate === todayLagos
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSalesBusinessDate(yesterdayLagos)}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                      salesBusinessDate === yesterdayLagos
+                        ? 'bg-amber-600 text-white'
+                        : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Yesterday
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center gap-6">
+            <div>
+              <span className="text-[11px] uppercase tracking-wider text-slate-400 block">Today's Settled Sales</span>
+              <span className="text-lg font-bold text-white font-mono tabular-nums">{shiftCount} sales</span>
+            </div>
+            <div className="h-8 w-px bg-slate-800" />
+            <div>
+              <span className="text-[11px] uppercase tracking-wider text-slate-400 block">Total Shift Collected</span>
+              <span className="text-lg font-bold text-emerald-400 font-mono tabular-nums">{formatNaira(shiftTotalKobo)}</span>
+            </div>
           </div>
         </div>
       </div>
+
+      {/* Missed / Backdated Sales Active Notice */}
+      {isBackdatedMode && (
+        <div className="bg-amber-950/40 border border-amber-500/40 rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Calendar className="w-5 h-5 text-amber-400 shrink-0" />
+            <div className="text-xs">
+              <p className="font-bold text-amber-200">
+                Missed Sales Mode Active — Recording for {formatLagosDate(`${salesBusinessDate}T12:00:00Z`)} ({salesBusinessDate})
+              </p>
+              <p className="text-amber-300/80 mt-0.5">
+                Any payments or quick coin sales completed now will post to {salesBusinessDate} without affecting today&apos;s dashboard or reconciliation.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSalesBusinessDate(todayLagos)}
+            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition cursor-pointer shrink-0"
+          >
+            Switch Back to Today
+          </button>
+        </div>
+      )}
 
       {/* Low coin stock alert now shows once per load for 10s via React-Toastify */}
 
@@ -1104,11 +1268,18 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
               ) : (
                 /* Checkout Payment Mode */
                 <form onSubmit={handleConfirmCheckout} className="space-y-4 bg-slate-950/80 border border-indigo-500/30 rounded-xl p-4">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold uppercase tracking-wider text-white flex items-center gap-1.5">
-                      <Receipt className="w-4 h-4 text-indigo-400" />
-                      Receive Payment for {customerName}
-                    </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-bold uppercase tracking-wider text-white flex items-center gap-1.5">
+                        <Receipt className="w-4 h-4 text-indigo-400" />
+                        Receive Payment for {customerName}
+                      </span>
+                      {isBackdatedMode && (
+                        <span className="text-[11px] text-amber-300 font-mono block mt-0.5">
+                          Posting to sales date: {salesBusinessDate}
+                        </span>
+                      )}
+                    </div>
                     <button
                       type="button"
                       onClick={() => setIsCheckingOut(false)}
@@ -1323,12 +1494,17 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
               className="bg-slate-900 border border-amber-500/30 rounded-2xl max-w-md w-full p-6 shadow-2xl relative text-slate-100 space-y-4 max-h-[90vh] overflow-y-auto"
             >
               <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-                <div className="flex items-center gap-2">
-                  <Coins className="w-5 h-5 text-amber-400" />
-                  <h3 className="font-bold text-white text-base">Quick Coin Sale</h3>
-                  <span className="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                    Crowd Mode
-                  </span>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Coins className="w-5 h-5 text-amber-400" />
+                    <h3 className="font-bold text-white text-base">Quick Coin Sale</h3>
+                    <span className="text-[11px] font-mono text-amber-300">· Standalone Sale</span>
+                  </div>
+                  {isBackdatedMode && (
+                    <span className="text-[11px] text-amber-300 font-mono block mt-0.5">
+                      Posting to sales date: {salesBusinessDate}
+                    </span>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -1684,7 +1860,7 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
               </button>
             </div>
 
-            {/* Quick Coin Options — shown directly under Coin Arcade tab */}
+            {/* Quick Coin Options — shown directly under Coin Arcade tab (adds to active customer tab) */}
             {catalogCategory === 'COIN_GAME' && (
               <div className="p-4 rounded-xl bg-amber-950/20 border border-amber-500/30 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1695,14 +1871,15 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                     <div>
                       <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
                         Quick Coin Options
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                          Prepaid Tokens
+                        <span className="text-[11px] font-mono text-amber-300 font-semibold">
+                          · Add to Current Tab
                         </span>
                       </h4>
                       <p className="text-[11px] text-slate-400">
                         {formatNaira(coinPriceKobo)} per coin ·{' '}
-                        <span className={coinsRemaining <= 0 ? 'text-rose-400 font-semibold' : 'text-amber-300 font-semibold'}>
-                          {coinsRemaining} coins left in drawer
+                        <span className={remainingCoinsForTab <= 0 ? 'text-rose-400 font-semibold' : 'text-amber-300 font-semibold'}>
+                          {remainingCoinsForTab} left available
+                          {coinPackInCart > 0 ? ` (${coinPackInCart} in tab)` : ''}
                         </span>
                       </p>
                     </div>
@@ -1711,19 +1888,19 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
 
                 <div className="grid grid-cols-3 sm:grid-cols-7 gap-2">
                   {[1, 2, 5, 10, 20, 50, 100].map(preset => {
-                    const outOfStock = coinsRemaining <= 0 || preset > coinsRemaining;
+                    const outOfStock = coinsRemaining <= 0 || preset > remainingCoinsForTab;
                     return (
                       <button
                         key={preset}
                         type="button"
                         disabled={outOfStock}
-                        onClick={() => openQuickCoinsModal(preset)}
+                        onClick={() => handleAddQuickCoinsToCart(preset)}
                         className="p-2.5 rounded-xl bg-slate-950 border border-amber-500/30 hover:border-amber-400 hover:bg-amber-950/40 disabled:opacity-40 disabled:cursor-not-allowed transition text-center cursor-pointer group"
                       >
-                        <span className="block text-sm font-extrabold text-amber-300 group-hover:text-amber-200 font-mono">
+                        <span className="block text-sm font-extrabold text-amber-300 group-hover:text-amber-200 font-mono tabular-nums">
                           {preset} {preset === 1 ? 'Coin' : 'Coins'}
                         </span>
-                        <span className="block text-[10px] font-mono text-emerald-400 font-semibold mt-0.5">
+                        <span className="block text-[10px] font-mono tabular-nums text-emerald-400 font-semibold mt-0.5">
                           {formatNaira(preset * coinPriceKobo)}
                         </span>
                       </button>
@@ -1738,8 +1915,18 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                     max="100"
                     value={inlineQuickCoinInput}
                     onChange={e => setInlineQuickCoinInput(e.target.value)}
-                    placeholder="Custom coin count (1–100)"
-                    className="flex-1 rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-500 outline-none"
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const val = parseInt(inlineQuickCoinInput, 10);
+                        if (val > 0) {
+                          handleAddQuickCoinsToCart(val);
+                          setInlineQuickCoinInput('');
+                        }
+                      }
+                    }}
+                    placeholder="Custom coin count (1–100) to add to tab"
+                    className="flex-1 min-w-0 rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-500 outline-none"
                   />
                   <button
                     type="button"
@@ -1747,19 +1934,19 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                       !inlineQuickCoinInput.trim() ||
                       coinsRemaining <= 0 ||
                       (parseInt(inlineQuickCoinInput, 10) || 0) < 1 ||
-                      (parseInt(inlineQuickCoinInput, 10) || 0) > Math.min(100, coinsRemaining)
+                      (parseInt(inlineQuickCoinInput, 10) || 0) > Math.min(100, remainingCoinsForTab)
                     }
                     onClick={() => {
                       const val = parseInt(inlineQuickCoinInput, 10);
                       if (val > 0) {
-                        openQuickCoinsModal(val);
+                        handleAddQuickCoinsToCart(val);
                         setInlineQuickCoinInput('');
                       }
                     }}
                     className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0"
                   >
-                    <Coins className="w-3.5 h-3.5" />
-                    Sell Coins
+                    <Plus className="w-3.5 h-3.5" />
+                    Add to Tab
                   </button>
                 </div>
               </div>

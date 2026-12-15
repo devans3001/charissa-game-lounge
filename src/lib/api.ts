@@ -12,6 +12,8 @@ import {
   CoinCompensation,
   CashierCoinBalance,
   CoinDrawerOverride,
+  CoinMovement,
+  CoinMovementType,
   BankAccount,
   AppSettings,
   DashboardStats,
@@ -76,6 +78,15 @@ export interface CoinBalanceResponse {
     isOverridden?: boolean;
     override?: CoinDrawerOverride | null;
     calculatedRemainingBeforeOverride?: number;
+    todaySoldCoins?: number;
+    todayAllocatedCoins?: number;
+    allTimeSoldCoins?: number;
+    allTimeAllocatedCoins?: number;
+    poolStartAt?: string | null;
+    poolAllocatedCoins?: number;
+    poolSoldCoins?: number;
+    poolVoidedLostCoins?: number;
+    poolCompensatedCoins?: number;
   };
   startDate: string;
   endDate: string;
@@ -153,6 +164,7 @@ export const api = {
       paymentReference?: string;
       senderName?: string;
       customerName?: string;
+      businessDate?: string;
     }) =>
       request<{ transaction: Transaction }>('/api/transactions/quick-coins', {
         method: 'POST',
@@ -166,6 +178,7 @@ export const api = {
       paymentMethod: PaymentMethod;
       paymentReference?: string;
       senderName?: string;
+      businessDate?: string;
     }) =>
       request<{ transaction: Transaction }>('/api/transactions', {
         method: 'POST',
@@ -227,6 +240,11 @@ export const api = {
           body: JSON.stringify(data),
         }
       ),
+    changeBusinessDate: (id: string, data: { businessDate: string; reason?: string }) =>
+      request<{ transaction: Transaction }>(`/api/transactions/${id}/business-date`, {
+        method: 'PATCH',
+        body: JSON.stringify(data),
+      }),
   },
 
   tabs: {
@@ -271,6 +289,7 @@ export const api = {
         paymentMethod: PaymentMethod;
         paymentReference?: string;
         senderName?: string;
+        businessDate?: string;
       }
     ) =>
       request<{ transaction: Transaction; tab: CustomerTab }>(`/api/tabs/${id}/checkout`, {
@@ -503,6 +522,35 @@ export const api = {
       request<{ activePool: CoinBalanceResponse['activePool'] }>('/api/coin-vault/override', {
         method: 'DELETE',
       }),
+    movements: (params: {
+      page?: number;
+      limit?: number;
+      type?: 'ALL' | 'SALE' | 'ALLOCATION' | 'OVERRIDE' | 'LOST_VOID' | CoinMovementType;
+      search?: string;
+      startDate?: string;
+      endDate?: string;
+      cashierId?: string;
+    } = {}) => {
+      const query = new URLSearchParams();
+      Object.entries(params).forEach(([k, v]) => {
+        if (v !== undefined && v !== '') query.append(k, String(v));
+      });
+      const qs = query.toString();
+      return request<{
+        movements: CoinMovement[];
+        total: number;
+        page: number;
+        limit: number;
+        totalPages: number;
+        countsByCategory: {
+          all: number;
+          sales: number;
+          allocations: number;
+          overrides: number;
+          lostVoid: number;
+        };
+      }>(`/api/coin-vault/movements${qs ? `?${qs}` : ''}`);
+    },
   },
 
   bankAccounts: {

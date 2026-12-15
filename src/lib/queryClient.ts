@@ -31,6 +31,7 @@ export const queryKeys = {
   coinBalances: () => ['coinBalances'] as const,
   coinAllocations: () => ['coinAllocations'] as const,
   coinCompensations: () => ['coinCompensations'] as const,
+  coinMovements: (params: Record<string, any>) => ['coinMovements', params] as const,
   cashiers: () => ['cashiers'] as const,
   users: (role?: string) => ['users', { role: role || 'all' }] as const,
   reconciliation: (date: string) => ['reconciliation', date] as const,

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { Transaction, PaymentMethod, GameCategory, TransactionStatus, CorrectionRequest } from '../types/index.ts';
 import { api } from '../lib/api.ts';
-import { formatNaira, formatLagosDateTime, formatLagosDate } from '../lib/utils.ts';
+import { formatNaira, formatLagosDateTime, formatLagosDate, getTodayLagosString } from '../lib/utils.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import { queryClient, queryKeys } from '../lib/queryClient.ts';
 import {
@@ -26,7 +26,8 @@ import {
   List,
   SlidersHorizontal,
   BookmarkCheck,
-  Clock3
+  Clock3,
+  Calendar
 } from 'lucide-react';
 import { GameTableSkeleton, GameInlineLoader, GameDataLoadingOverlay } from './game-ui/index.ts';
 
@@ -149,6 +150,18 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
   // Inline Review Fix Request modal (Admin & Developer)
   const [reviewFixReq, setReviewFixReq] = useState<CorrectionRequest | null>(null);
   const [reviewAdminNotes, setReviewAdminNotes] = useState<string>('');
+
+  // Move / Reassign Sales Business Date modal (Admin & Developer)
+  const todayLagos = getTodayLagosString();
+  const yesterdayLagos = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Lagos',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(Date.now() - 86400000));
+  const [moveDateModalTxn, setMoveDateModalTxn] = useState<Transaction | null>(null);
+  const [moveTargetDate, setMoveTargetDate] = useState<string>(yesterdayLagos);
+  const [moveDateReason, setMoveDateReason] = useState<string>('');
 
   // TanStack Queries
   const {
@@ -307,10 +320,37 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
     },
   });
 
+  const changeDateMutation = useMutation({
+    mutationFn: (vars: { txnId: string; businessDate: string; reason?: string }) =>
+      api.transactions.changeBusinessDate(vars.txnId, {
+        businessDate: vars.businessDate,
+        reason: vars.reason,
+      }),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ['transactions'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['reconciliation'] });
+      queryClient.invalidateQueries({ queryKey: ['analytics'] });
+      queryClient.invalidateQueries({ queryKey: ['audit'] });
+      queryClient.invalidateQueries({ queryKey: ['shiftStats'] });
+      queryClient.invalidateQueries({ queryKey: ['coinBalances'] });
+      setMoveDateModalTxn(null);
+      setMoveDateReason('');
+      setSelectedTxn(null);
+      showToast(
+        `Receipt ${res.transaction.receiptNumber} moved to sales date ${res.transaction.businessDate}.`
+      );
+    },
+    onError: (err: any) => {
+      setError(err.message || 'Failed to move transaction date');
+    },
+  });
+
   const voiding = voidMutation.isPending;
   const correcting = correctMutation.isPending;
   const requesting = requestCorrectionMutation.isPending;
   const reviewingFix = reviewFixMutation.isPending;
+  const movingDate = changeDateMutation.isPending;
 
   useEffect(() => {
     if (!successToast) return;
@@ -404,6 +444,26 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
       reason: requestReason.trim(),
       requestedAction: requestAction,
       proposedPaymentMethod: requestAction === 'CHANGE_PAYMENT_METHOD' ? requestMethod : undefined,
+    });
+  };
+
+  // Admin/Dev move sales date submission
+  const handleConfirmMoveDate = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!moveDateModalTxn) return;
+    if (!moveTargetDate || moveTargetDate > todayLagos) {
+      setError('Please select a valid sales date on or before today.');
+      return;
+    }
+    if (moveTargetDate === moveDateModalTxn.businessDate) {
+      setError(`This transaction is already on ${moveTargetDate}. Choose a different date.`);
+      return;
+    }
+    setError(null);
+    changeDateMutation.mutate({
+      txnId: moveDateModalTxn.id,
+      businessDate: moveTargetDate,
+      reason: moveDateReason.trim() || undefined,
     });
   };
 
@@ -704,6 +764,9 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
                     </div>
                     <div className="text-[11px] text-slate-400 font-mono mt-0.5">
                       {formatLagosDateTime(t.timestamp)}
+                      {t.createdAt && t.businessDate !== t.createdAt.slice(0, 10) && (
+                        <span className="text-amber-300"> · Sales Date: {t.businessDate}</span>
+                      )}
                     </div>
                   </div>
 
@@ -786,6 +849,22 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
                   {isManager && !isVoided && (
                     <button
                       type="button"
+                      onClick={() => {
+                        setError(null);
+                        setMoveDateModalTxn(t);
+                        setMoveTargetDate(t.businessDate === todayLagos ? yesterdayLagos : todayLagos);
+                        setMoveDateReason('');
+                      }}
+                      className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-indigo-300 hover:bg-slate-800 text-xs font-semibold flex items-center gap-1.5 min-h-[40px] cursor-pointer"
+                    >
+                      <Calendar className="w-3.5 h-3.5" />
+                      <span>Move Date</span>
+                    </button>
+                  )}
+
+                  {isManager && !isVoided && (
+                    <button
+                      type="button"
                       onClick={() => { setVoidModalTxn(t); setVoidReason(''); setVoidCoinsReturned(null); }}
                       className="px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 hover:bg-rose-500/20 text-xs font-semibold flex items-center gap-1.5 min-h-[40px] cursor-pointer"
                     >
@@ -860,7 +939,12 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
                     {t.receiptNumber}
                   </td>
                   <td className="py-3 px-4 text-slate-300 whitespace-nowrap">
-                    {formatLagosDateTime(t.timestamp)}
+                    <div>{formatLagosDateTime(t.timestamp)}</div>
+                    {t.createdAt && t.businessDate !== t.createdAt.slice(0, 10) && (
+                      <div className="text-[10px] text-amber-300 font-mono">
+                        Sales Date: {t.businessDate}
+                      </div>
+                    )}
                   </td>
                   <td className="py-3 px-4 font-sans text-white">
                     <div className="font-medium flex items-center gap-1.5">
@@ -950,6 +1034,23 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
                           className="p-1.5 rounded-lg text-amber-400 hover:text-amber-300 hover:bg-amber-950/40 transition min-w-[34px] min-h-[34px] flex items-center justify-center cursor-pointer"
                         >
                           <Pencil className="w-4 h-4" />
+                        </button>
+                      )}
+
+                      {/* Admin & Developer: Move sales date */}
+                      {isManager && t.status !== 'VOIDED' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            setMoveDateModalTxn(t);
+                            setMoveTargetDate(t.businessDate === todayLagos ? yesterdayLagos : todayLagos);
+                            setMoveDateReason('');
+                          }}
+                          title="Move sales date (for missed/late entries)"
+                          className="p-1.5 rounded-lg text-indigo-400 hover:text-indigo-300 hover:bg-indigo-950/40 transition min-w-[34px] min-h-[34px] flex items-center justify-center cursor-pointer"
+                        >
+                          <Calendar className="w-4 h-4" />
                         </button>
                       )}
 
@@ -1108,6 +1209,10 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
                 <span className="font-sans">{selectedTxn.cashierName}</span>
               </div>
               <div className="flex justify-between">
+                <span className="text-slate-400">Sales Date:</span>
+                <span className="text-indigo-300 font-semibold">{selectedTxn.businessDate}</span>
+              </div>
+              <div className="flex justify-between">
                 <span className="text-slate-400">Timestamp:</span>
                 <span>{formatLagosDateTime(selectedTxn.timestamp)}</span>
               </div>
@@ -1129,11 +1234,26 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
               )}
             </div>
 
-            <div className="mt-5 flex justify-end">
+            <div className="mt-5 flex justify-end gap-2">
+              {isManager && selectedTxn.status !== 'VOIDED' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setMoveDateModalTxn(selectedTxn);
+                    setMoveTargetDate(selectedTxn.businessDate === todayLagos ? yesterdayLagos : todayLagos);
+                    setMoveDateReason('');
+                  }}
+                  className="px-4 py-2 bg-indigo-600/20 border border-indigo-500/30 hover:bg-indigo-600/30 text-indigo-300 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  Move Sales Date
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setSelectedTxn(null)}
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-semibold"
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-semibold cursor-pointer"
               >
                 Close
               </button>
@@ -1484,6 +1604,93 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
         </div>
       )}
 
+      {/* Move Sales Business Date Modal (Admin & Developer) */}
+      {moveDateModalTxn && (
+        <div onClick={() => setMoveDateModalTxn(null)} className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div onClick={e => e.stopPropagation()} className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 text-slate-100 shadow-2xl">
+            <div className="flex items-center gap-3 mb-3 text-indigo-400">
+              <Calendar className="w-5 h-5" />
+              <h3 className="font-bold text-white text-base">Move Transaction Sales Date</h3>
+            </div>
+
+            <p className="text-xs text-slate-300 mb-3">
+              Move <span className="font-mono text-white font-bold">{moveDateModalTxn.receiptNumber}</span> ({formatNaira(moveDateModalTxn.totalAmountKobo)}) from{' '}
+              <span className="font-mono text-amber-300 font-semibold">{moveDateModalTxn.businessDate}</span> to its actual sales day so it does not affect the wrong day&apos;s totals.
+            </p>
+
+            <form onSubmit={handleConfirmMoveDate} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                  Actual Sales Date *
+                </label>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <input
+                    type="date"
+                    required
+                    max={todayLagos}
+                    value={moveTargetDate}
+                    onChange={e => setMoveTargetDate(e.target.value)}
+                    className="flex-1 min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none focus:border-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setMoveTargetDate(yesterdayLagos)}
+                    className={`px-3 py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                      moveTargetDate === yesterdayLagos
+                        ? 'bg-amber-600 border-amber-500 text-white'
+                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Yesterday
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMoveTargetDate(todayLagos)}
+                    className={`px-3 py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                      moveTargetDate === todayLagos
+                        ? 'bg-indigo-600 border-indigo-500 text-white'
+                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Today
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Note / Reason (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={moveDateReason}
+                  onChange={e => setMoveDateReason(e.target.value)}
+                  placeholder="e.g. Missed entry from yesterday logged late today"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white placeholder-slate-500 focus:border-indigo-500 outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setMoveDateModalTxn(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-800 text-slate-300 hover:bg-slate-800 text-xs font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={movingDate || !moveTargetDate || moveTargetDate === moveDateModalTxn.businessDate}
+                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-semibold transition cursor-pointer"
+                >
+                  {movingDate ? 'Moving...' : 'Move Sales Date'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Game-like HUD async operation overlays */}
       {voiding && (
         <GameDataLoadingOverlay
@@ -1507,6 +1714,12 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
         <GameDataLoadingOverlay
           label="COMMITTING AUDIT RESOLUTION..."
           sublabel="Applying transaction adjustment and signing approval..."
+        />
+      )}
+      {movingDate && (
+        <GameDataLoadingOverlay
+          label="UPDATING SALES BUSINESS DATE..."
+          sublabel="Reassigning ledger date, syncing reconciliation, and recording audit log..."
         />
       )}
     </div>

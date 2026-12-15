@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
-import { CoinAllocation, CoinCompensation, CashierCoinBalance, User, Game } from '../types/index.ts';
+import { CoinAllocation, CoinCompensation, CoinMovement, User, Game } from '../types/index.ts';
 import { api } from '../lib/api.ts';
 import { queryClient, queryKeys } from '../lib/queryClient.ts';
 import { useAuth } from '../context/AuthContext.tsx';
-import { formatLagosDateTime } from '../lib/utils.ts';
+import { formatLagosDateTime, formatLagosDate, formatNaira } from '../lib/utils.ts';
 import {
   Coins,
   PackagePlus,
@@ -15,7 +15,13 @@ import {
   X,
   History,
   SlidersHorizontal,
-  RotateCcw
+  RotateCcw,
+  Search,
+  ChevronLeft,
+  ChevronRight,
+  ArrowDownLeft,
+  ArrowUpRight,
+  FileText
 } from 'lucide-react';
 import { GameCardSkeleton, GameTableSkeleton, GameDataLoadingOverlay, GameInlineLoader } from './game-ui/index.ts';
 
@@ -32,9 +38,24 @@ export function CoinVaultView() {
   const { user } = useAuth();
   const isDeveloper = user?.role === 'DEVELOPER';
   const isAdmin = user?.role === 'ADMIN' || isDeveloper;
+  const isAccountant = user?.role === 'ACCOUNTANT';
+  const canViewFullVault = isAdmin || isAccountant;
 
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  // Ledger tabs & pagination state
+  const [activeVaultTab, setActiveVaultTab] = useState<'MOVEMENTS' | 'ALLOCATIONS' | 'COMPENSATIONS'>('MOVEMENTS');
+  const [movPage, setMovPage] = useState(1);
+  const [movLimit, setMovLimit] = useState(15);
+  const [movType, setMovType] = useState<'ALL' | 'SALE' | 'ALLOCATION' | 'OVERRIDE' | 'LOST_VOID'>('ALL');
+  const [movSearch, setMovSearch] = useState('');
+  const [movStartDate, setMovStartDate] = useState('');
+  const [movEndDate, setMovEndDate] = useState('');
+
+  const [allocPage, setAllocPage] = useState(1);
+  const [compPage, setCompPage] = useState(1);
+  const historyPageSize = 15;
 
   // Allocate modal state
   const [showAllocateModal, setShowAllocateModal] = useState(false);
@@ -70,6 +91,26 @@ export function CoinVaultView() {
     queryFn: async () => (await api.coins.balances({})),
     refetchInterval: 12_000,
   });
+  const movementsQuery = useQuery({
+    queryKey: queryKeys.coinMovements({
+      page: movPage,
+      limit: movLimit,
+      type: movType,
+      search: movSearch,
+      startDate: movStartDate,
+      endDate: movEndDate,
+    }),
+    queryFn: () =>
+      api.coins.movements({
+        page: movPage,
+        limit: movLimit,
+        type: movType,
+        search: movSearch.trim() || undefined,
+        startDate: movStartDate || undefined,
+        endDate: movEndDate || undefined,
+      }),
+    refetchInterval: 12_000,
+  });
   const compQuery = useQuery({
     queryKey: queryKeys.coinCompensations(),
     queryFn: async () => (await api.coins.compensations.list({})).compensations,
@@ -83,7 +124,7 @@ export function CoinVaultView() {
   const allocQuery = useQuery({
     queryKey: queryKeys.coinAllocations(),
     queryFn: async () => (await api.coins.allocations.list({})).allocations,
-    enabled: isAdmin,
+    enabled: canViewFullVault,
     refetchInterval: 12_000,
   });
   const cashiersQuery = useQuery({
@@ -101,10 +142,19 @@ export function CoinVaultView() {
   const allocations: CoinAllocation[] = allocQuery.data || [];
   const cashiers = cashiersQuery.data || [];
 
+  const movements = movementsQuery.data?.movements || [];
+  const movementsTotal = movementsQuery.data?.total ?? 0;
+  const movementsTotalPages = movementsQuery.data?.totalPages ?? 1;
+  const movementsCounts = movementsQuery.data?.countsByCategory ?? {
+    all: 0,
+    sales: 0,
+    allocations: 0,
+    overrides: 0,
+    lostVoid: 0,
+  };
+
   // Allocation History: newest first by timestamp, each row shows its own
   // qty allocated + the running total qty after that allocation.
-  // Chronological running total is computed oldest→newest, then displayed
-  // newest-first so the top row carries the grand total.
   const allocationHistory = React.useMemo(() => {
     const chronological = [...allocations].sort(
       (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
@@ -116,17 +166,30 @@ export function CoinVaultView() {
     });
     return withTotals.reverse(); // newest first for display
   }, [allocations]);
+
+  const allocTotalPages = Math.max(1, Math.ceil(allocationHistory.length / historyPageSize));
+  const pagedAllocations = allocationHistory.slice(
+    (allocPage - 1) * historyPageSize,
+    allocPage * historyPageSize
+  );
+
+  const compTotalPages = Math.max(1, Math.ceil(compensations.length / historyPageSize));
+  const pagedCompensations = compensations.slice(
+    (compPage - 1) * historyPageSize,
+    compPage * historyPageSize
+  );
   const loading =
     balancesQueryIsLoading ||
     compQuery.isLoading ||
     gamesQuery.isLoading ||
-    (isAdmin && (allocQuery.isLoading || cashiersQuery.isLoading));
+    (canViewFullVault && allocQuery.isLoading) ||
+    (isAdmin && cashiersQuery.isLoading);
 
   useEffect(() => {
     const err =
-      balancesQueryError || compQuery.error || gamesQuery.error || allocQuery.error || cashiersQuery.error;
+      balancesQueryError || compQuery.error || gamesQuery.error || allocQuery.error || cashiersQuery.error || movementsQuery.error;
     if (err) setError((err as any).message || 'Failed to load coin vault data');
-  }, [balancesQueryError, compQuery.error, gamesQuery.error, allocQuery.error, cashiersQuery.error]);
+  }, [balancesQueryError, compQuery.error, gamesQuery.error, allocQuery.error, cashiersQuery.error, movementsQuery.error]);
 
   // When a coin game is picked from the dropdown, prefill its standard coin count
   const handleCompGameSelect = (gameId: string) => {
@@ -157,6 +220,7 @@ export function CoinVaultView() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['coinBalances'] });
       queryClient.invalidateQueries({ queryKey: ['coinAllocations'] });
+      queryClient.invalidateQueries({ queryKey: ['coinMovements'] });
     },
     onError: (err: any) => setError(err.message || 'Failed to allocate coins'),
   });
@@ -197,6 +261,7 @@ export function CoinVaultView() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['coinBalances'] });
       queryClient.invalidateQueries({ queryKey: ['coinAllocations'] });
+      queryClient.invalidateQueries({ queryKey: ['coinMovements'] });
       queryClient.invalidateQueries({ queryKey: ['reconciliation'] });
     },
     onError: (err: any) => setError(err.message || 'Failed to close allocation'),
@@ -248,6 +313,7 @@ export function CoinVaultView() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['coinBalances'] });
       queryClient.invalidateQueries({ queryKey: ['coinCompensations'] });
+      queryClient.invalidateQueries({ queryKey: ['coinMovements'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     },
     onError: (err: any) => setError(err.message || 'Failed to record lost coins'),
@@ -291,6 +357,7 @@ export function CoinVaultView() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['coinBalances'] });
       queryClient.invalidateQueries({ queryKey: ['coinAllocations'] });
+      queryClient.invalidateQueries({ queryKey: ['coinMovements'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       queryClient.invalidateQueries({ queryKey: ['settings'] });
     },
@@ -302,6 +369,7 @@ export function CoinVaultView() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['coinBalances'] });
       queryClient.invalidateQueries({ queryKey: ['coinAllocations'] });
+      queryClient.invalidateQueries({ queryKey: ['coinMovements'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       queryClient.invalidateQueries({ queryKey: ['settings'] });
     },
@@ -419,30 +487,55 @@ export function CoinVaultView() {
         </div>
       )}
 
-      {/* SHARED PHYSICAL COIN POOL — yesterday's ACTIVE coins carry forward, never zero at midnight */}
+      {/* SHARED PHYSICAL COIN POOL — Crystal-clear balance math & sold/override transparency */}
       {!loading && activePool && (
-        <div className="p-5 bg-amber-950/30 border border-amber-900/50 rounded-2xl">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-3">
-            <div>
-              <h3 className="text-sm font-bold text-amber-200 flex items-center gap-2 flex-wrap">
-                <Coins className="w-4 h-4 text-amber-400" />
-                Shared Coin Pool (physical drawer)
-                {activePool.isOverridden && (
-                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-                    Dev Override Active
-                  </span>
-                )}
-              </h3>
-              <p className="text-[11px] text-amber-200/60 mt-0.5">
-                {activePool.isOverridden && activePool.override
-                  ? `Anchored at ${activePool.override.coins} coins by ${activePool.override.setByName} on ${formatLagosDateTime(activePool.override.setAt)}${activePool.override.reason ? ` · "${activePool.override.reason}"` : ''}`
-                  : `All ACTIVE allocations across every day · ${activePool.activeCount} open allocation(s) · any cashier can sell from this drawer`}
-              </p>
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-5">
+          {/* Top row: Pool status + Remaining Drawer Balance + Dev Override controls */}
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <Coins className="w-4 h-4 text-amber-400 shrink-0" />
+                <h3 className="text-sm font-bold text-white">
+                  Physical Coin Drawer Balance
+                </h3>
+                <span className="text-xs text-slate-400">
+                  · {activePool.isOverridden ? 'Anchored by Developer Override' : `${activePool.activeCount} active allocation(s)`}
+                </span>
+              </div>
+
+              {activePool.isOverridden && activePool.override ? (
+                <div className="text-xs text-slate-300 space-y-1">
+                  <p>
+                    Override anchored drawer to{' '}
+                    <strong className="font-mono text-indigo-300">{activePool.override.coins} coins</strong>
+                    {' '}(was <span className="font-mono text-slate-400">{activePool.override.previousCoins}</span>, adjusted{' '}
+                    <span className="font-mono text-amber-300">
+                      {activePool.override.coins - activePool.override.previousCoins >= 0 ? '+' : ''}
+                      {activePool.override.coins - activePool.override.previousCoins}
+                    </span>
+                    ) on <span className="font-mono text-slate-200">{formatLagosDateTime(activePool.override.setAt)}</span> by{' '}
+                    <strong className="text-white">{activePool.override.setByName}</strong>.
+                  </p>
+                  {activePool.override.reason && (
+                    <p className="text-[11px] text-slate-400">
+                      Note: &ldquo;{activePool.override.reason}&rdquo; · Without override, automatic pool count would be{' '}
+                      <span className="font-mono text-slate-300">{activePool.calculatedRemainingBeforeOverride ?? 0} coins</span>.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400">
+                  {activePool.poolStartAt
+                    ? `Active pool running continuously since ${formatLagosDateTime(activePool.poolStartAt)} · Never resets at midnight.`
+                    : 'No active coin allocations yet · Allocate coins to begin tracking.'}
+                </p>
+              )}
             </div>
-            <div className="flex items-center gap-2 self-start sm:self-auto">
-              <div className="text-center bg-slate-950 border border-amber-900/40 rounded-xl px-5 py-2">
-                <span className="text-[10px] uppercase tracking-wider text-amber-200/60 block">Remaining in drawer</span>
-                <span className={`text-3xl font-bold font-mono ${activePool.remainingCoins <= 0 ? 'text-red-400' : 'text-amber-300'}`}>
+
+            <div className="flex items-center gap-3 self-start lg:self-auto shrink-0">
+              <div className="bg-slate-950 border border-slate-800 rounded-xl px-5 py-2.5 text-center">
+                <span className="text-[11px] text-slate-400 block">Remaining in Drawer Now</span>
+                <span className={`text-3xl font-bold font-mono tabular-nums ${activePool.remainingCoins <= 0 ? 'text-rose-400' : 'text-amber-300'}`}>
                   {activePool.remainingCoins}
                 </span>
               </div>
@@ -462,7 +555,7 @@ export function CoinVaultView() {
                       disabled={submittingOverride}
                       onClick={handleClearOverride}
                       title={`Revert to automatic calculation (${activePool.calculatedRemainingBeforeOverride ?? 0} coins)`}
-                      className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                      className="px-3 py-1.5 bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
                     >
                       <RotateCcw className="w-3 h-3 text-slate-400" />
                       Revert ({activePool.calculatedRemainingBeforeOverride ?? 0})
@@ -472,23 +565,122 @@ export function CoinVaultView() {
               )}
             </div>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-            <div className="bg-slate-950/60 rounded-xl px-3 py-2 flex justify-between">
-              <span className="text-slate-400">{activePool.isOverridden ? 'Base + New Allocs' : 'Allocated'}</span>
-              <span className="font-mono text-slate-200">{activePool.totalAllocated}</span>
+
+          {/* Step-by-step Drawer Math (shows EXACTLY how Remaining Now is calculated) */}
+          <div className="border-t border-slate-800 pt-4">
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <span className="text-xs font-semibold text-slate-300">
+                {activePool.isOverridden && activePool.override
+                  ? `How Drawer Balance is Calculated (Since Override on ${formatLagosDateTime(activePool.override.setAt)})`
+                  : activePool.poolStartAt
+                  ? `How Drawer Balance is Calculated (Active Pool Since ${formatLagosDateTime(activePool.poolStartAt)})`
+                  : 'How Drawer Balance is Calculated'}
+              </span>
             </div>
-            <div className="bg-slate-950/60 rounded-xl px-3 py-2 flex justify-between">
-              <span className="text-slate-400">{activePool.isOverridden ? 'Sold (since override)' : 'Sold'}</span>
-              <span className="font-mono text-emerald-400">−{activePool.totalSold}</span>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+              {activePool.isOverridden && activePool.override ? (
+                <>
+                  <div className="bg-slate-950 border border-slate-800/80 rounded-xl px-3.5 py-2.5">
+                    <span className="text-[11px] text-slate-400 block">Override Start</span>
+                    <span className="text-base font-bold font-mono tabular-nums text-indigo-300">
+                      {activePool.override.coins}
+                    </span>
+                  </div>
+                  <div className="bg-slate-950 border border-slate-800/80 rounded-xl px-3.5 py-2.5">
+                    <span className="text-[11px] text-slate-400 block">+ New Allocations</span>
+                    <span className="text-base font-bold font-mono tabular-nums text-slate-200">
+                      +{Math.max(0, activePool.totalAllocated - activePool.override.coins)}
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <div className="bg-slate-950 border border-slate-800/80 rounded-xl px-3.5 py-2.5 col-span-2 sm:col-span-2">
+                  <span className="text-[11px] text-slate-400 block">+ Allocated to Pool</span>
+                  <span className="text-base font-bold font-mono tabular-nums text-slate-200">
+                    +{activePool.totalAllocated}
+                  </span>
+                </div>
+              )}
+
+              <div className="bg-slate-950 border border-slate-800/80 rounded-xl px-3.5 py-2.5">
+                <span className="text-[11px] text-slate-400 block">
+                  {activePool.isOverridden ? '− Sold (After Override)' : '− Sold (In Pool)'}
+                </span>
+                <span className="text-base font-bold font-mono tabular-nums text-emerald-400">
+                  −{activePool.totalSold}
+                </span>
+              </div>
+
+              <div className="bg-slate-950 border border-slate-800/80 rounded-xl px-3.5 py-2.5">
+                <span className="text-[11px] text-slate-400 block">− Void / Outage Lost</span>
+                <span className="text-base font-bold font-mono tabular-nums text-amber-400">
+                  −{activePool.totalVoidedLost + activePool.totalCompensated}
+                </span>
+                {(activePool.totalVoidedLost > 0 || activePool.totalCompensated > 0) && (
+                  <span className="text-[10px] text-slate-500 font-mono block">
+                    {activePool.totalVoidedLost} void · {activePool.totalCompensated} outage
+                  </span>
+                )}
+              </div>
+
+              <div className="bg-slate-950 border border-amber-500/30 rounded-xl px-3.5 py-2.5">
+                <span className="text-[11px] text-amber-300/80 block">= Remaining Now</span>
+                <span className="text-base font-bold font-mono tabular-nums text-amber-300">
+                  {activePool.remainingCoins}
+                </span>
+              </div>
             </div>
-            <div className="bg-slate-950/60 rounded-xl px-3 py-2 flex justify-between"><span className="text-slate-400">Lost (voided)</span><span className="font-mono text-orange-400">−{activePool.totalVoidedLost}</span></div>
-            <div className="bg-slate-950/60 rounded-xl px-3 py-2 flex justify-between"><span className="text-slate-400">Lost coins</span><span className="font-mono text-amber-400">−{activePool.totalCompensated}</span></div>
           </div>
+
+          {/* 3-Period Coin Sales Clarity Bar: Today vs Active Window vs All-Time */}
+          <div className="border-t border-slate-800 pt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="bg-slate-950/70 border border-slate-800/80 rounded-xl px-4 py-3 flex items-center justify-between gap-2">
+              <div>
+                <span className="text-[11px] text-slate-400 block">Sold Today</span>
+                <span className="text-[11px] text-slate-500">
+                  +{activePool.todayAllocatedCoins ?? 0} allocated today
+                </span>
+              </div>
+              <span className="text-lg font-bold font-mono tabular-nums text-white">
+                {activePool.todaySoldCoins ?? 0} coins
+              </span>
+            </div>
+
+            <div className="bg-slate-950/70 border border-slate-800/80 rounded-xl px-4 py-3 flex items-center justify-between gap-2">
+              <div>
+                <span className="text-[11px] text-slate-400 block">
+                  {activePool.isOverridden ? 'Sold in Open Pool (Before + After)' : 'Sold Since Pool Start'}
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  {activePool.poolStartAt
+                    ? `Since ${formatLagosDate(activePool.poolStartAt)}`
+                    : 'Current open cycle'}
+                </span>
+              </div>
+              <span className="text-lg font-bold font-mono tabular-nums text-emerald-400">
+                {activePool.poolSoldCoins ?? activePool.totalSold} coins
+              </span>
+            </div>
+
+            <div className="bg-slate-950/70 border border-slate-800/80 rounded-xl px-4 py-3 flex items-center justify-between gap-2">
+              <div>
+                <span className="text-[11px] text-slate-400 block">All-Time Total Sold</span>
+                <span className="text-[11px] text-slate-500">
+                  {activePool.allTimeAllocatedCoins ?? 0} coins ever allocated
+                </span>
+              </div>
+              <span className="text-lg font-bold font-mono tabular-nums text-indigo-300">
+                {activePool.allTimeSoldCoins ?? 0} coins
+              </span>
+            </div>
+          </div>
+
           {activePool.remainingCoins === 0 && activePool.activeCount === 0 && !activePool.isOverridden && isAdmin && (
             <button
               type="button"
               onClick={() => setShowAllocateModal(true)}
-              className="mt-3 px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-semibold flex items-center gap-2 transition cursor-pointer"
+              className="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-semibold flex items-center gap-2 transition cursor-pointer"
             >
               <PackagePlus className="w-4 h-4" />
               No active float — allocate coins now
@@ -625,166 +817,637 @@ export function CoinVaultView() {
             </div>
           )}
 
-          {/* ADMIN: Allocation history — sorted newest-first, each line reads
-              qty allocated + total qty after that allocation */}
-          {isAdmin && allocationHistory.length > 0 && (
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5">
-              <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-300 mb-3 sm:mb-4 flex items-center gap-2">
-                <History className="w-4 h-4 text-slate-400" />
-                Allocation History
-              </h3>
+          {/* =====================================================================
+              REWORKED COIN VAULT LEDGER: UNIFIED MOVEMENTS + ALLOCATIONS + LOST COINS
+              With search, type filters, date range, and full pagination
+             ===================================================================== */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+            {/* Section Header + Tabs */}
+            <div className="p-4 sm:p-5 border-b border-slate-800 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <History className="w-4 h-4 text-amber-400" />
+                  Coin Vault Ledger &amp; History
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Step-by-step record of every coin allocated, sold, lost, voided, or overridden — with exact running drawer balance.
+                </p>
+              </div>
 
-              {/* Mobile Cards View */}
-              <div className="sm:hidden space-y-2.5">
-                {allocationHistory.slice(0, 20).map(a => (
-                  <div key={a.id} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2 text-xs">
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <span className="font-bold text-white block">{a.cashierName}</span>
-                        <span className="text-[11px] text-slate-400 font-mono">{formatLagosDateTime(a.timestamp)}</span>
-                      </div>
-                      <div className="text-right">
-                        <span className="font-mono text-amber-300 font-bold text-sm block">
-                          +{a.initialCoins} coins
-                        </span>
-                        <span className="text-[10px] text-slate-400 font-mono block">
-                          Total: {(a as any).runningTotalCoins} coins
-                        </span>
-                        <span
-                          className={`text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded ${
-                            a.status === 'ACTIVE'
-                              ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                              : 'bg-slate-800 text-slate-400'
-                          }`}
-                        >
-                          {a.status}
-                        </span>
-                      </div>
+              <div className="flex items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-xl self-start lg:self-auto overflow-x-auto max-w-full">
+                <button
+                  type="button"
+                  onClick={() => setActiveVaultTab('MOVEMENTS')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeVaultTab === 'MOVEMENTS'
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  All Movements ({movementsCounts.all})
+                </button>
+                {canViewFullVault && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveVaultTab('ALLOCATIONS')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                      activeVaultTab === 'ALLOCATIONS'
+                        ? 'bg-amber-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Allocations ({allocationHistory.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveVaultTab('COMPENSATIONS')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeVaultTab === 'COMPENSATIONS'
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Outage / Lost ({compensations.length})
+                </button>
+              </div>
+            </div>
+
+            {/* TAB 1: UNIFIED COIN MOVEMENT LEDGER */}
+            {activeVaultTab === 'MOVEMENTS' && (
+              <div>
+                {/* Filters Bar */}
+                <div className="p-4 border-b border-slate-800/80 bg-slate-950/40 space-y-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { key: 'ALL', label: `All (${movementsCounts.all})` },
+                        { key: 'SALE', label: `Sales (${movementsCounts.sales})` },
+                        { key: 'ALLOCATION', label: `Allocations (${movementsCounts.allocations})` },
+                        { key: 'OVERRIDE', label: `Overrides (${movementsCounts.overrides})` },
+                        { key: 'LOST_VOID', label: `Lost & Voided (${movementsCounts.lostVoid})` },
+                      ] as const
+                    ).map(tab => (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        onClick={() => {
+                          setMovType(tab.key);
+                          setMovPage(1);
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                          movType === tab.key
+                            ? 'bg-slate-800 text-white border border-slate-700'
+                            : 'text-slate-400 hover:text-white border border-transparent'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                    <div className="relative lg:col-span-2">
+                      <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={movSearch}
+                        onChange={e => {
+                          setMovSearch(e.target.value);
+                          setMovPage(1);
+                        }}
+                        placeholder="Search receipt, game, customer, cashier, or note..."
+                        className="w-full min-w-0 bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:border-indigo-500 outline-none"
+                      />
                     </div>
 
-                    <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/60 text-slate-400">
-                      <span>By: {a.allocatedByName}</span>
-                      {a.actualRemainingCoins !== undefined && (
-                        <span className={`font-mono font-semibold ${
-                          (a.discrepancyCoins || 0) < 0 ? 'text-red-400' : (a.discrepancyCoins || 0) > 0 ? 'text-amber-400' : 'text-emerald-400'
-                        }`}>
-                          Counted: {a.actualRemainingCoins} ({(a.discrepancyCoins || 0) > 0 ? '+' : ''}{a.discrepancyCoins})
-                        </span>
+                    <div className="grid grid-cols-2 gap-2 min-w-0">
+                      <input
+                        type="date"
+                        aria-label="From Date"
+                        value={movStartDate}
+                        onChange={e => {
+                          setMovStartDate(e.target.value);
+                          setMovPage(1);
+                        }}
+                        className="w-full min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-slate-300 font-mono outline-none"
+                      />
+                      <input
+                        type="date"
+                        aria-label="To Date"
+                        value={movEndDate}
+                        onChange={e => {
+                          setMovEndDate(e.target.value);
+                          setMovPage(1);
+                        }}
+                        className="w-full min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-slate-300 font-mono outline-none"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <select
+                        aria-label="Rows per page"
+                        value={movLimit}
+                        onChange={e => {
+                          setMovLimit(Number(e.target.value));
+                          setMovPage(1);
+                        }}
+                        className="w-full min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-slate-300 outline-none"
+                      >
+                        <option value={15}>15 rows / page</option>
+                        <option value={25}>25 rows / page</option>
+                        <option value={50}>50 rows / page</option>
+                      </select>
+                      {(movType !== 'ALL' || movSearch || movStartDate || movEndDate) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMovType('ALL');
+                            setMovSearch('');
+                            setMovStartDate('');
+                            setMovEndDate('');
+                            setMovPage(1);
+                          }}
+                          className="px-3 py-2 rounded-xl border border-slate-800 text-xs text-indigo-400 hover:text-indigo-300 font-semibold whitespace-nowrap cursor-pointer"
+                        >
+                          Reset
+                        </button>
                       )}
                     </div>
                   </div>
-                ))}
-              </div>
+                </div>
 
-              {/* Desktop Table View */}
-              <div className="hidden sm:block overflow-x-auto">
-                <table className="w-full text-left text-xs min-w-[640px]">
-                  <thead>
-                    <tr className="border-b border-slate-800 text-slate-400">
-                      <th className="pb-2 font-semibold">Date & Time (Lagos)</th>
-                      <th className="pb-2 font-semibold">Cashier</th>
-                      <th className="pb-2 font-semibold text-right">Qty Allocated</th>
-                      <th className="pb-2 font-semibold text-right">Total After Allocation</th>
-                      <th className="pb-2 font-semibold">Allocated By</th>
-                      <th className="pb-2 font-semibold">Status</th>
-                      <th className="pb-2 font-semibold text-right">Counted / Diff</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/60">
-                    {allocationHistory.slice(0, 20).map(a => (
-                      <tr key={a.id} className="hover:bg-slate-800/40">
-                        <td className="py-2.5 text-slate-300 font-mono whitespace-nowrap">{formatLagosDateTime(a.timestamp)}</td>
-                        <td className="py-2.5 text-white font-semibold">{a.cashierName}</td>
-                        <td className="py-2.5 text-right font-mono text-amber-300 font-bold">+{a.initialCoins}</td>
-                        <td className="py-2.5 text-right font-mono text-slate-200 font-semibold">{(a as any).runningTotalCoins}</td>
-                        <td className="py-2.5 text-slate-400">{a.allocatedByName}</td>
-                        <td className="py-2.5">
-                          <span
-                            className={`text-[10px] font-semibold uppercase px-2 py-0.5 rounded ${
-                              a.status === 'ACTIVE' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 'bg-slate-800 text-slate-400'
-                            }`}
-                          >
-                            {a.status}
-                          </span>
-                        </td>
-                        <td className="py-2.5 text-right font-mono">
-                          {a.actualRemainingCoins !== undefined ? (
-                            <span className={(a.discrepancyCoins || 0) < 0 ? 'text-red-400 font-bold' : (a.discrepancyCoins || 0) > 0 ? 'text-amber-400' : 'text-emerald-400'}>
-                              {a.actualRemainingCoins} / {(a.discrepancyCoins || 0) > 0 ? '+' : ''}{a.discrepancyCoins}
-                            </span>
-                          ) : (
-                            <span className="text-slate-600">—</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {/* Lost-coins log */}
-          {compensations.length > 0 && (
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5">
-              <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-300 mb-3 sm:mb-4 flex items-center gap-2">
-                <Zap className="w-4 h-4 text-amber-400" />
-                Power-Outage / Lost Coins Log
-              </h3>
-
-              {/* Mobile Cards View */}
-              <div className="sm:hidden space-y-2.5">
-                {compensations.slice(0, 20).map(c => (
-                  <div key={c.id} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2 text-xs">
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <span className="font-bold text-white block">{c.customerName}</span>
-                        <span className="text-[11px] text-slate-300">{c.gameName}</span>
-                      </div>
-                      <span className="font-mono text-amber-300 font-bold text-sm">
-                        {c.coinsIssued} coins
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-300 bg-slate-900 p-2 rounded-lg font-sans">
-                      "{c.reason}"
-                    </div>
-                    <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono pt-1 border-t border-slate-800/60">
-                      <span>Cashier: {c.cashierName}</span>
-                      <span>{formatLagosDateTime(c.timestamp)}</span>
-                    </div>
+                {movementsQuery.isLoading ? (
+                  <div className="p-4">
+                    <GameTableSkeleton
+                      rows={6}
+                      cols={5}
+                      title="LOADING COIN MOVEMENT LEDGER"
+                      subtitle="Tracing allocations, sales, overrides, and drawer running balances..."
+                    />
                   </div>
-                ))}
-              </div>
+                ) : movements.length === 0 ? (
+                  <div className="py-12 px-4 text-center text-slate-400 text-xs space-y-2">
+                    <FileText className="w-8 h-8 text-slate-600 mx-auto" />
+                    <p className="font-semibold text-slate-300">No coin movements found matching your filters</p>
+                    <p>Try clearing filters or allocating coins to get started.</p>
+                  </div>
+                ) : (
+                  <>
+                    {/* Mobile Cards View */}
+                    <div className="md:hidden divide-y divide-slate-800/80 p-3 space-y-2.5">
+                      {movements.map((m: CoinMovement) => {
+                        const typeLabel =
+                          m.type === 'ALLOCATION'
+                            ? 'Allocation'
+                            : m.type === 'ALLOCATION_CLOSED'
+                            ? 'Shift Closed'
+                            : m.type === 'SALE'
+                            ? 'Coin Sale'
+                            : m.type === 'OVERRIDE'
+                            ? 'Dev Override'
+                            : m.type === 'OVERRIDE_CLEARED'
+                            ? 'Override Cleared'
+                            : m.type === 'COMPENSATION'
+                            ? 'Outage / Lost'
+                            : m.type === 'VOID_RETURNED'
+                            ? 'Void (Returned)'
+                            : 'Void (Lost)';
 
-              {/* Desktop Table View */}
-              <div className="hidden sm:block overflow-x-auto">
-                <table className="w-full text-left text-xs min-w-[580px]">
-                  <thead>
-                    <tr className="border-b border-slate-800 text-slate-400">
-                      <th className="pb-2 font-semibold whitespace-nowrap">When</th>
-                      <th className="pb-2 font-semibold">Cashier</th>
-                      <th className="pb-2 font-semibold">Customer</th>
-                      <th className="pb-2 font-semibold">Game</th>
-                      <th className="pb-2 font-semibold text-right">Coins</th>
-                      <th className="pb-2 font-semibold">Reason</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/60">
-                    {compensations.slice(0, 20).map(c => (
-                      <tr key={c.id} className="hover:bg-slate-800/40">
-                        <td className="py-2.5 text-slate-400 font-mono whitespace-nowrap">{formatLagosDateTime(c.timestamp)}</td>
-                        <td className="py-2.5 text-white font-semibold whitespace-nowrap">{c.cashierName}</td>
-                        <td className="py-2.5 text-slate-200">{c.customerName}</td>
-                        <td className="py-2.5 text-slate-300">{c.gameName}</td>
-                        <td className="py-2.5 text-right font-mono text-amber-300 font-bold">{c.coinsIssued}</td>
-                        <td className="py-2.5 text-slate-400 max-w-[280px] truncate" title={c.reason}>{c.reason}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                        const typeColor =
+                          m.type === 'ALLOCATION'
+                            ? 'text-emerald-400'
+                            : m.type === 'SALE'
+                            ? 'text-sky-400'
+                            : m.type === 'OVERRIDE' || m.type === 'OVERRIDE_CLEARED'
+                            ? 'text-indigo-300'
+                            : m.type === 'VOID_RETURNED' || m.type === 'ALLOCATION_CLOSED'
+                            ? 'text-slate-400'
+                            : 'text-amber-400';
+
+                        const deltaColor =
+                          m.type === 'OVERRIDE' || m.type === 'OVERRIDE_CLEARED'
+                            ? 'text-indigo-300'
+                            : m.coinsDelta > 0
+                            ? 'text-emerald-400'
+                            : m.coinsDelta < 0
+                            ? 'text-rose-400'
+                            : 'text-slate-400';
+
+                        return (
+                          <div key={m.id} className="bg-slate-950 border border-slate-800/90 rounded-xl p-3.5 space-y-2 text-xs">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 text-[11px] font-semibold">
+                                  <span className={typeColor}>{typeLabel}</span>
+                                  <span className="text-slate-600">·</span>
+                                  <span className="text-slate-400 font-mono">{formatLagosDateTime(m.timestamp)}</span>
+                                </div>
+                                <p className="font-semibold text-white mt-0.5 leading-snug">{m.title}</p>
+                              </div>
+                              <div className="text-right shrink-0">
+                                <span className={`font-mono tabular-nums font-bold text-sm block ${deltaColor}`}>
+                                  {m.displayDelta}
+                                </span>
+                                <span className="text-[11px] font-mono tabular-nums text-slate-400 block">
+                                  Bal: {m.runningDrawerBalance}
+                                </span>
+                              </div>
+                            </div>
+                            {m.details && (
+                              <p className="text-[11px] text-slate-400">{m.details}</p>
+                            )}
+                            <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1.5 border-t border-slate-800/60">
+                              <span>
+                                {m.cashierName ? `Staff: ${m.cashierName}` : m.actorName ? `By: ${m.actorName}` : 'Drawer'}
+                                {m.actorName && m.cashierName && m.actorName !== m.cashierName ? ` · By ${m.actorName}` : ''}
+                              </span>
+                              {m.amountKobo !== undefined && (
+                                <span className="font-mono tabular-nums text-emerald-400 font-semibold">
+                                  {formatNaira(m.amountKobo)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Desktop Table View */}
+                    <div className="hidden md:block overflow-x-auto">
+                      <table className="w-full text-left text-xs min-w-[780px]">
+                        <thead>
+                          <tr className="bg-slate-950/70 border-b border-slate-800 text-slate-400">
+                            <th className="py-3 px-4 font-semibold whitespace-nowrap">Date &amp; Time</th>
+                            <th className="py-3 px-4 font-semibold whitespace-nowrap">Movement Type</th>
+                            <th className="py-3 px-4 font-semibold">Entry Details</th>
+                            <th className="py-3 px-4 font-semibold whitespace-nowrap">Staff / Actor</th>
+                            <th className="py-3 px-4 font-semibold text-right whitespace-nowrap">Coin Change</th>
+                            <th className="py-3 px-4 font-semibold text-right whitespace-nowrap">Drawer After</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70">
+                          {movements.map((m: CoinMovement) => {
+                            const typeLabel =
+                              m.type === 'ALLOCATION'
+                                ? 'Allocation'
+                                : m.type === 'ALLOCATION_CLOSED'
+                                ? 'Shift Closed'
+                                : m.type === 'SALE'
+                                ? 'Coin Sale'
+                                : m.type === 'OVERRIDE'
+                                ? 'Dev Override'
+                                : m.type === 'OVERRIDE_CLEARED'
+                                ? 'Override Cleared'
+                                : m.type === 'COMPENSATION'
+                                ? 'Outage / Lost'
+                                : m.type === 'VOID_RETURNED'
+                                ? 'Void (Returned)'
+                                : 'Void (Lost)';
+
+                            const typeColor =
+                              m.type === 'ALLOCATION'
+                                ? 'text-emerald-400'
+                                : m.type === 'SALE'
+                                ? 'text-sky-400'
+                                : m.type === 'OVERRIDE' || m.type === 'OVERRIDE_CLEARED'
+                                ? 'text-indigo-300'
+                                : m.type === 'VOID_RETURNED' || m.type === 'ALLOCATION_CLOSED'
+                                ? 'text-slate-400'
+                                : 'text-amber-400';
+
+                            const deltaColor =
+                              m.type === 'OVERRIDE' || m.type === 'OVERRIDE_CLEARED'
+                                ? 'text-indigo-300'
+                                : m.coinsDelta > 0
+                                ? 'text-emerald-400'
+                                : m.coinsDelta < 0
+                                ? 'text-rose-400'
+                                : 'text-slate-400';
+
+                            return (
+                              <tr key={m.id} className="hover:bg-slate-800/35 transition">
+                                <td className="py-2.5 px-4 text-slate-300 font-mono tabular-nums whitespace-nowrap">
+                                  <div>{formatLagosDateTime(m.timestamp)}</div>
+                                  {m.businessDate !== m.timestamp.slice(0, 10) && (
+                                    <div className="text-[10px] text-amber-300">
+                                      Sales Date: {m.businessDate}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className={`py-2.5 px-4 font-semibold whitespace-nowrap ${typeColor}`}>
+                                  <span className="inline-flex items-center gap-1.5">
+                                    {m.type === 'ALLOCATION' && <ArrowDownLeft className="w-3.5 h-3.5" />}
+                                    {m.type === 'SALE' && <ArrowUpRight className="w-3.5 h-3.5" />}
+                                    {(m.type === 'OVERRIDE' || m.type === 'OVERRIDE_CLEARED') && <SlidersHorizontal className="w-3.5 h-3.5" />}
+                                    {(m.type === 'COMPENSATION' || m.type === 'VOID_LOST') && <Zap className="w-3.5 h-3.5" />}
+                                    {typeLabel}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-4 max-w-[360px]">
+                                  <div className="font-medium text-white truncate" title={m.title}>
+                                    {m.title}
+                                  </div>
+                                  {(m.details || m.amountKobo !== undefined) && (
+                                    <div className="text-[11px] text-slate-400 truncate" title={m.details}>
+                                      {m.details}
+                                      {m.amountKobo !== undefined && (
+                                        <span className="text-emerald-400 font-mono tabular-nums font-semibold">
+                                          {m.details ? ' · ' : ''}{formatNaira(m.amountKobo)}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-4 text-slate-300 whitespace-nowrap">
+                                  <div>{m.cashierName || m.actorName || 'System'}</div>
+                                  {m.actorName && m.cashierName && m.actorName !== m.cashierName && (
+                                    <div className="text-[10px] text-slate-500">By: {m.actorName}</div>
+                                  )}
+                                </td>
+                                <td className={`py-2.5 px-4 text-right font-mono tabular-nums font-bold whitespace-nowrap ${deltaColor}`}>
+                                  {m.displayDelta}
+                                </td>
+                                <td className="py-2.5 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                                  {m.type === 'OVERRIDE' || m.type === 'OVERRIDE_CLEARED' ? (
+                                    <span className="text-indigo-300 font-bold">
+                                      {m.beforeBalance} → {m.runningDrawerBalance}
+                                    </span>
+                                  ) : (
+                                    <span className="text-amber-300 font-semibold">
+                                      {m.runningDrawerBalance}
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Pagination Bar */}
+                    <div className="p-3.5 sm:p-4 bg-slate-950/70 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-slate-400">
+                      <div>
+                        Showing{' '}
+                        <strong className="text-white font-mono tabular-nums">
+                          {(movPage - 1) * movLimit + 1}–{Math.min(movPage * movLimit, movementsTotal)}
+                        </strong>{' '}
+                        of <strong className="text-white font-mono tabular-nums">{movementsTotal}</strong> movement{movementsTotal === 1 ? '' : 's'}
+                      </div>
+                      <div className="flex items-center gap-2 self-end sm:self-auto">
+                        <button
+                          type="button"
+                          disabled={movPage <= 1}
+                          onClick={() => setMovPage(p => Math.max(1, p - 1))}
+                          className="px-3 py-1.5 rounded-lg border border-slate-800 hover:bg-slate-800 disabled:opacity-40 transition flex items-center gap-1 min-h-[36px] cursor-pointer"
+                        >
+                          <ChevronLeft className="w-4 h-4" />
+                          <span>Prev</span>
+                        </button>
+                        <span className="font-mono tabular-nums px-2 text-white font-semibold">
+                          {movPage} / {movementsTotalPages}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={movPage >= movementsTotalPages}
+                          onClick={() => setMovPage(p => Math.min(movementsTotalPages, p + 1))}
+                          className="px-3 py-1.5 rounded-lg border border-slate-800 hover:bg-slate-800 disabled:opacity-40 transition flex items-center gap-1 min-h-[36px] cursor-pointer"
+                        >
+                          <span>Next</span>
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
-            </div>
-          )}
+            )}
+
+            {/* TAB 2: ALLOCATION HISTORY (Paginated) */}
+            {activeVaultTab === 'ALLOCATIONS' && canViewFullVault && (
+              <div>
+                {allocationHistory.length === 0 ? (
+                  <div className="py-12 px-4 text-center text-slate-400 text-xs space-y-2">
+                    <PackagePlus className="w-8 h-8 text-slate-600 mx-auto" />
+                    <p className="font-semibold text-slate-300">No bulk coin allocations recorded yet</p>
+                  </div>
+                ) : (
+                  <>
+                    {/* Mobile Cards View */}
+                    <div className="sm:hidden p-3 space-y-2.5">
+                      {pagedAllocations.map(a => (
+                        <div key={a.id} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2 text-xs">
+                          <div className="flex items-start justify-between">
+                            <div>
+                              <span className="font-bold text-white block">{a.cashierName}</span>
+                              <span className="text-[11px] text-slate-400 font-mono">{formatLagosDateTime(a.timestamp)}</span>
+                            </div>
+                            <div className="text-right">
+                              <span className="font-mono tabular-nums text-amber-300 font-bold text-sm block">
+                                +{a.initialCoins} coins
+                              </span>
+                              <span className="text-[11px] text-slate-400 font-mono tabular-nums block">
+                                Cumulative: {(a as any).runningTotalCoins}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/60 text-slate-400">
+                            <span>By: {a.allocatedByName} · {a.status}</span>
+                            {a.actualRemainingCoins !== undefined && (
+                              <span className={`font-mono tabular-nums font-semibold ${
+                                (a.discrepancyCoins || 0) < 0 ? 'text-rose-400' : (a.discrepancyCoins || 0) > 0 ? 'text-amber-400' : 'text-emerald-400'
+                              }`}>
+                                Counted: {a.actualRemainingCoins} ({(a.discrepancyCoins || 0) > 0 ? '+' : ''}{a.discrepancyCoins})
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Desktop Table View */}
+                    <div className="hidden sm:block overflow-x-auto">
+                      <table className="w-full text-left text-xs min-w-[680px]">
+                        <thead>
+                          <tr className="bg-slate-950/70 border-b border-slate-800 text-slate-400">
+                            <th className="py-3 px-4 font-semibold">Date &amp; Time (Lagos)</th>
+                            <th className="py-3 px-4 font-semibold">Cashier</th>
+                            <th className="py-3 px-4 font-semibold text-right">Qty Allocated</th>
+                            <th className="py-3 px-4 font-semibold text-right">Cumulative Allocated</th>
+                            <th className="py-3 px-4 font-semibold">Allocated By</th>
+                            <th className="py-3 px-4 font-semibold">Notes</th>
+                            <th className="py-3 px-4 font-semibold">Status</th>
+                            <th className="py-3 px-4 font-semibold text-right">Counted / Diff</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70">
+                          {pagedAllocations.map(a => (
+                            <tr key={a.id} className="hover:bg-slate-800/35">
+                              <td className="py-2.5 px-4 text-slate-300 font-mono tabular-nums whitespace-nowrap">{formatLagosDateTime(a.timestamp)}</td>
+                              <td className="py-2.5 px-4 text-white font-semibold whitespace-nowrap">{a.cashierName}</td>
+                              <td className="py-2.5 px-4 text-right font-mono tabular-nums text-amber-300 font-bold whitespace-nowrap">+{a.initialCoins}</td>
+                              <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-200 font-semibold whitespace-nowrap">{(a as any).runningTotalCoins}</td>
+                              <td className="py-2.5 px-4 text-slate-400 whitespace-nowrap">{a.allocatedByName}</td>
+                              <td className="py-2.5 px-4 text-slate-400 max-w-[200px] truncate" title={a.notes || ''}>{a.notes || '—'}</td>
+                              <td className="py-2.5 px-4 font-semibold whitespace-nowrap">
+                                <span className={a.status === 'ACTIVE' ? 'text-emerald-400' : 'text-slate-400'}>
+                                  {a.status === 'ACTIVE' ? 'Active' : 'Closed'}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                                {a.actualRemainingCoins !== undefined ? (
+                                  <span className={(a.discrepancyCoins || 0) < 0 ? 'text-rose-400 font-bold' : (a.discrepancyCoins || 0) > 0 ? 'text-amber-400' : 'text-emerald-400'}>
+                                    {a.actualRemainingCoins} / {(a.discrepancyCoins || 0) > 0 ? '+' : ''}{a.discrepancyCoins}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-600">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Pagination Bar */}
+                    <div className="p-3.5 sm:p-4 bg-slate-950/70 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-slate-400">
+                      <div>
+                        Showing{' '}
+                        <strong className="text-white font-mono tabular-nums">
+                          {(allocPage - 1) * historyPageSize + 1}–{Math.min(allocPage * historyPageSize, allocationHistory.length)}
+                        </strong>{' '}
+                        of <strong className="text-white font-mono tabular-nums">{allocationHistory.length}</strong> allocation{allocationHistory.length === 1 ? '' : 's'}
+                      </div>
+                      <div className="flex items-center gap-2 self-end sm:self-auto">
+                        <button
+                          type="button"
+                          disabled={allocPage <= 1}
+                          onClick={() => setAllocPage(p => Math.max(1, p - 1))}
+                          className="px-3 py-1.5 rounded-lg border border-slate-800 hover:bg-slate-800 disabled:opacity-40 transition flex items-center gap-1 min-h-[36px] cursor-pointer"
+                        >
+                          <ChevronLeft className="w-4 h-4" />
+                          <span>Prev</span>
+                        </button>
+                        <span className="font-mono tabular-nums px-2 text-white font-semibold">
+                          {allocPage} / {allocTotalPages}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={allocPage >= allocTotalPages}
+                          onClick={() => setAllocPage(p => Math.min(allocTotalPages, p + 1))}
+                          className="px-3 py-1.5 rounded-lg border border-slate-800 hover:bg-slate-800 disabled:opacity-40 transition flex items-center gap-1 min-h-[36px] cursor-pointer"
+                        >
+                          <span>Next</span>
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* TAB 3: POWER-OUTAGE / LOST COINS LOG (Paginated) */}
+            {activeVaultTab === 'COMPENSATIONS' && (
+              <div>
+                {compensations.length === 0 ? (
+                  <div className="py-12 px-4 text-center text-slate-400 text-xs space-y-2">
+                    <Zap className="w-8 h-8 text-slate-600 mx-auto" />
+                    <p className="font-semibold text-slate-300">No lost or outage coin incidents reported</p>
+                  </div>
+                ) : (
+                  <>
+                    {/* Mobile Cards View */}
+                    <div className="sm:hidden p-3 space-y-2.5">
+                      {pagedCompensations.map(c => (
+                        <div key={c.id} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2 text-xs">
+                          <div className="flex items-start justify-between">
+                            <div>
+                              <span className="font-bold text-white block">{c.customerName}</span>
+                              <span className="text-[11px] text-slate-300">{c.gameName}</span>
+                            </div>
+                            <span className="font-mono tabular-nums text-amber-300 font-bold text-sm">
+                              −{c.coinsIssued} coins
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-300 bg-slate-900 p-2 rounded-lg font-sans">
+                            &ldquo;{c.reason}&rdquo;
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono pt-1 border-t border-slate-800/60">
+                            <span>Cashier: {c.cashierName}</span>
+                            <span>{formatLagosDateTime(c.timestamp)}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Desktop Table View */}
+                    <div className="hidden sm:block overflow-x-auto">
+                      <table className="w-full text-left text-xs min-w-[600px]">
+                        <thead>
+                          <tr className="bg-slate-950/70 border-b border-slate-800 text-slate-400">
+                            <th className="py-3 px-4 font-semibold whitespace-nowrap">When</th>
+                            <th className="py-3 px-4 font-semibold">Cashier</th>
+                            <th className="py-3 px-4 font-semibold">Customer</th>
+                            <th className="py-3 px-4 font-semibold">Game</th>
+                            <th className="py-3 px-4 font-semibold text-right">Coins Deducted</th>
+                            <th className="py-3 px-4 font-semibold">Reason</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70">
+                          {pagedCompensations.map(c => (
+                            <tr key={c.id} className="hover:bg-slate-800/35">
+                              <td className="py-2.5 px-4 text-slate-400 font-mono tabular-nums whitespace-nowrap">{formatLagosDateTime(c.timestamp)}</td>
+                              <td className="py-2.5 px-4 text-white font-semibold whitespace-nowrap">{c.cashierName}</td>
+                              <td className="py-2.5 px-4 text-slate-200">{c.customerName}</td>
+                              <td className="py-2.5 px-4 text-slate-300">{c.gameName}</td>
+                              <td className="py-2.5 px-4 text-right font-mono tabular-nums text-amber-300 font-bold">−{c.coinsIssued}</td>
+                              <td className="py-2.5 px-4 text-slate-400 max-w-[280px] truncate" title={c.reason}>{c.reason}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Pagination Bar */}
+                    <div className="p-3.5 sm:p-4 bg-slate-950/70 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-slate-400">
+                      <div>
+                        Showing{' '}
+                        <strong className="text-white font-mono tabular-nums">
+                          {(compPage - 1) * historyPageSize + 1}–{Math.min(compPage * historyPageSize, compensations.length)}
+                        </strong>{' '}
+                        of <strong className="text-white font-mono tabular-nums">{compensations.length}</strong> record{compensations.length === 1 ? '' : 's'}
+                      </div>
+                      <div className="flex items-center gap-2 self-end sm:self-auto">
+                        <button
+                          type="button"
+                          disabled={compPage <= 1}
+                          onClick={() => setCompPage(p => Math.max(1, p - 1))}
+                          className="px-3 py-1.5 rounded-lg border border-slate-800 hover:bg-slate-800 disabled:opacity-40 transition flex items-center gap-1 min-h-[36px] cursor-pointer"
+                        >
+                          <ChevronLeft className="w-4 h-4" />
+                          <span>Prev</span>
+                        </button>
+                        <span className="font-mono tabular-nums px-2 text-white font-semibold">
+                          {compPage} / {compTotalPages}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={compPage >= compTotalPages}
+                          onClick={() => setCompPage(p => Math.min(compTotalPages, p + 1))}
+                          className="px-3 py-1.5 rounded-lg border border-slate-800 hover:bg-slate-800 disabled:opacity-40 transition flex items-center gap-1 min-h-[36px] cursor-pointer"
+                        >
+                          <span>Next</span>
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
         </>
       )}
 
