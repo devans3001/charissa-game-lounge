@@ -18,7 +18,8 @@ import {
   Coins,
   Landmark,
   BookmarkCheck,
-  BarChart3
+  BarChart3,
+  BookOpen
 } from 'lucide-react';
 
 // Route paths map to your URL segments
@@ -27,6 +28,7 @@ export type NavPath =
   | '/newsale'
   | '/tabs'
   | '/transactions'
+  | '/account-view'
   | '/reconciliation'
   | '/analytics'
   | '/games'
@@ -60,6 +62,7 @@ export function Navigation() {
       { to: '/newsale', label: 'New Sale (POS)', icon: PlusCircle },
       { to: '/tabs', label: 'Saved Tabs (Open)', icon: BookmarkCheck },
       { to: '/transactions', label: 'All Transactions', icon: Receipt },
+      { to: '/account-view', label: 'Account View (Books)', icon: BookOpen },
       { to: '/reconciliation', label: 'Daily Reconciliation', icon: Scale },
       { to: '/coinvault', label: 'Coin Vault', icon: Coins },
       { to: '/bank_accounts', label: 'Transfer Accounts', icon: Landmark },
@@ -76,6 +79,7 @@ export function Navigation() {
       { to: '/correction_requests', label: 'Fix Requests', icon: FileQuestion },
       { to: '/audit', label: 'Audit Trail', icon: ShieldCheck },
       { to: '/transactions', label: 'All Transactions', icon: Receipt },
+      { to: '/account-view', label: 'Account View (Books)', icon: BookOpen },
       { to: '/', label: 'System Overview', icon: LayoutDashboard },
       { to: '/analytics', label: 'Game Analytics', icon: BarChart3 },
       { to: '/newsale', label: 'POS Terminal (Test)', icon: PlusCircle },
@@ -84,9 +88,10 @@ export function Navigation() {
   } else if (role === 'ACCOUNTANT') {
     navItems = [
       { to: '/', label: 'Financial Overview', icon: LayoutDashboard },
+      { to: '/account-view', label: 'Account View (Books)', icon: BookOpen },
+      { to: '/transactions', label: 'All Transactions', icon: Receipt },
       { to: '/analytics', label: 'Game Analytics', icon: BarChart3 },
       { to: '/reconciliation', label: 'Daily Reconciliation', icon: Scale },
-      { to: '/transactions', label: 'All Transactions', icon: Receipt },
       { to: '/coinvault', label: 'Coin Vault & Float', icon: Coins },
       { to: '/bank_accounts', label: 'Transfer Accounts', icon: Landmark },
     ];

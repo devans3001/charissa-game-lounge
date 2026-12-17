@@ -52,13 +52,7 @@ export interface DbSchema {
   };
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DB_FILE = path.join(DATA_DIR, 'db.json');
-
-// Ensure directory exists for db.json backup
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-}
+// Legacy data/db.json seeding removed so live Firestore prices and records can never be overwritten on boot.
 
 // Format date in Africa/Lagos timezone (YYYY-MM-DD)
 export function getLagosDateString(date: Date = new Date()): string {
@@ -287,6 +281,7 @@ function normalizeDb<T extends Partial<DbSchema>>(db: T): DbSchema {
 export async function readDb(): Promise<DbSchema> {
   const fsDb = getFirestore();
 
+  let usersLoadedOk = true;
   const collResults = await Promise.all(
     COLLECTIONS.map(async (c) => {
       try {
@@ -295,6 +290,7 @@ export async function readDb(): Promise<DbSchema> {
         snap.forEach((d) => arr.push(d.data()));
         return { coll: c, docs: arr };
       } catch (err: any) {
+        if (c === 'users') usersLoadedOk = false;
         console.error(
           `[Firestore] BLOCKED read on collection '${c}' — check firestore.rules is deployed for it:`,
           err?.message || err
@@ -362,7 +358,9 @@ export async function readDb(): Promise<DbSchema> {
     : null;
 
   normalizeDb(db);
-  await ensureSeedUsers(db.users);
+  if (usersLoadedOk) {
+    await ensureSeedUsers(db.users);
+  }
   loadSnapshots.set(db, snapshotOf(db));
   return db;
 }
@@ -500,47 +498,48 @@ export async function allocateTabSeq(): Promise<number> {
   });
 }
 
-// Boot: verify connectivity, and seed the initial catalog + admin account
-// ONLY when the users collection is completely empty (first-ever boot).
+// Boot: verify connectivity and seed ONLY when Firestore has never been initialized
+// (meta/system not initialized AND users empty AND games empty). Never reads
+// data/db.json and never overwrites any existing Firestore documents.
 export async function initFirestoreDb(): Promise<void> {
   try {
     const fsDb = getFirestore();
-    console.log('[Firestore] Checking users collection...');
-    const usersSnap = await getDocs(query(collection(fsDb, 'users'), limit(1)));
+    console.log('[Firestore] Verifying existing database state...');
+    const [metaSnap, usersSnap, gamesSnap] = await Promise.all([
+      getDoc(doc(fsDb, 'meta', 'system')),
+      getDocs(query(collection(fsDb, 'users'), limit(1))),
+      getDocs(query(collection(fsDb, 'games'), limit(1))),
+    ]);
 
-    if (usersSnap.size === 0) {
-      console.log('[Firestore] Empty database — seeding initial catalog and admin account...');
-      const seed = normalizeDb(readBackupJson());
-      let count = 0;
-      for (const coll of COLLECTIONS) {
-        for (const d of ((seed as any)[coll] as any[]) || []) {
-          await setDoc(doc(fsDb, coll, d.id), cleanDoc(d));
+    const alreadyInitialized =
+      (metaSnap.exists() && Boolean(metaSnap.data()?.initialized)) ||
+      usersSnap.size > 0 ||
+      gamesSnap.size > 0;
+
+    if (alreadyInitialized) {
+      console.log('[Firestore] Live data present — reseeding permanently disabled.');
+      return;
+    }
+
+    console.log('[Firestore] Brand new database — seeding initial catalog and admin account once...');
+    const seed = normalizeDb(createInitialDb());
+    let count = 0;
+    for (const coll of COLLECTIONS) {
+      for (const d of ((seed as any)[coll] as any[]) || []) {
+        const ref = doc(fsDb, coll, d.id);
+        const existing = await getDoc(ref);
+        if (!existing.exists()) {
+          await setDoc(ref, cleanDoc(d));
           count++;
         }
       }
-      await persistMeta(seed.meta);
-      console.log(`[Firestore] Seeded ${count} documents. Login: admin / AdminPass123!`);
-    } else {
-      console.log('[Firestore] Live data present — direct mode ready.');
     }
+    await persistMeta(seed.meta);
+    console.log(`[Firestore] Initialized ${count} documents.`);
   } catch (err: any) {
     // Server still starts; requests will fail loudly with the Firestore error
     console.error('[Firestore] Init failed (server will still start, requests may fail):', err?.message || err);
   }
-}
-
-// Optional first-boot seed source: the legacy data/db.json file
-function readBackupJson(): DbSchema {
-  try {
-    if (fs.existsSync(DB_FILE)) {
-      const raw = fs.readFileSync(DB_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      return normalizeDb(parsed);
-    }
-  } catch (e) {
-    console.error('Failed to read db.json seed file:', e);
-  }
-  return createInitialDb();
 }
 
 // Global coin price (kobo). Falls back to 50000 when settings are missing

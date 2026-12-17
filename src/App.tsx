@@ -19,6 +19,7 @@ import { CoinVaultView } from './components/CoinVaultView.tsx';
 import { BankAccountsView } from './components/BankAccountsView.tsx';
 import { SavedTabsView } from './components/SavedTabsView.tsx';
 import { AnalyticsView } from './components/AnalyticsView.tsx';
+import { AccountView } from './components/AccountView.tsx';
 import { GameBootLoadingScreen } from './components/game-ui/index.ts';
 
 // ========== 1. Layout: Shared shell (boot screen + navigation bar + Outlet) ==========
@@ -113,6 +114,14 @@ const router = createBrowserRouter([
         ),
       },
       { path: 'transactions', element: <TransactionsView /> },
+      {
+        path: 'account-view',
+        element: (
+          <RoleGuard allowedRoles={['ACCOUNTANT', 'ADMIN', 'DEVELOPER']}>
+            <AccountView />
+          </RoleGuard>
+        ),
+      },
       {
         path: 'reconciliation',
         element: (

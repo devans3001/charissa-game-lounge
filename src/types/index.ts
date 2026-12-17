@@ -458,4 +458,84 @@ export interface MonthlyAnalyticsData {
   insights: string[];
 }
 
+export interface AccountantLineEntry {
+  lineId: string;
+  transactionId: string;
+  receiptNumber: string;
+  businessDate: string;
+  timestamp: string;
+  createdAt: string;
+  gameCategory: GameCategory;
+  gameId: string;
+  gameName: string;
+  quantity: number;
+  unitPriceKobo: number;
+  lineAmountKobo: number;
+  coinsCount: number;
+  paymentMethod: PaymentMethod;
+  paymentReference?: string;
+  senderName?: string;
+  customerName?: string;
+  cashierId: string;
+  cashierName: string;
+  status: TransactionStatus;
+  isMultiItemReceipt: boolean;
+  itemIndex: number;
+  itemTotalCount: number;
+  receiptTotalKobo: number;
+}
+
+export interface AccountantDailyBreakdownRow {
+  date: string;
+  psRevenueKobo: number;
+  psCount: number;
+  psQty: number;
+  snookerRevenueKobo: number;
+  snookerCount: number;
+  snookerQty: number;
+  coinRevenueKobo: number;
+  coinCount: number;
+  coinQty: number;
+  coinsSold: number;
+  cashKobo: number;
+  posKobo: number;
+  transferKobo: number;
+  totalRevenueKobo: number;
+  entryCount: number;
+  receiptCount: number;
+}
+
+export interface AccountantCategoryTotals {
+  revenueKobo: number;
+  entryCount: number;
+  quantityTotal: number;
+  coinsTotal: number;
+  cashKobo: number;
+  posKobo: number;
+  transferKobo: number;
+}
+
+export interface AccountantViewResponse {
+  entries: AccountantLineEntry[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  pageTotalKobo: number;
+  dailyBreakdown: AccountantDailyBreakdownRow[];
+  cashiers: { id: string; name: string }[];
+  summary: {
+    totalRevenueKobo: number;
+    entryCount: number;
+    receiptCount: number;
+    byCategory: Record<GameCategory, AccountantCategoryTotals>;
+    byPaymentMethod: {
+      CASH: number;
+      POS: number;
+      BANK_TRANSFER: number;
+    };
+  };
+}
+
+
 

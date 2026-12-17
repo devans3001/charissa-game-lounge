@@ -27,7 +27,8 @@ import {
   SlidersHorizontal,
   BookmarkCheck,
   Clock3,
-  Calendar
+  Calendar,
+  BookOpen
 } from 'lucide-react';
 import { GameTableSkeleton, GameInlineLoader, GameDataLoadingOverlay } from './game-ui/index.ts';
 
@@ -547,6 +548,17 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
               <span className="hidden sm:inline">Table</span>
             </button>
           </div>
+
+          {canExportCsv && (
+            <button
+              type="button"
+              onClick={() => navigate('/account-view')}
+              className="px-3.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 hover:bg-emerald-500/20 text-emerald-300 text-xs font-semibold flex items-center gap-2 transition cursor-pointer min-h-[38px]"
+            >
+              <BookOpen className="w-4 h-4" />
+              <span className="hidden sm:inline">Account View</span>
+            </button>
+          )}
 
           {canExportCsv && (
             <button

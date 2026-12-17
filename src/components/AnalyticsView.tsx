@@ -119,6 +119,13 @@ export function AnalyticsView() {
 
   const error = queryError ? (queryError as Error).message || 'Failed to load monthly analytics' : null;
 
+  const yearOptions = useMemo(() => {
+    const yrs = new Set<number>(analytics?.availableYears || []);
+    for (let y = defaultYear; y >= defaultYear - 4; y--) yrs.add(y);
+    yrs.add(selectedYear);
+    return Array.from(yrs).sort((a, b) => b - a);
+  }, [analytics?.availableYears, defaultYear, selectedYear]);
+
   const maxMonthlyRevenueKobo = useMemo(() => {
     if (!analytics?.monthlySeries.length) return 1;
     const maxVal = Math.max(...analytics.monthlySeries.map(m => m.revenueKobo));
@@ -218,18 +225,18 @@ export function AnalyticsView() {
               ))}
             </select>
 
-            <select
-              aria-label="Select year"
-              value={selectedYear}
-              onChange={e => setSelectedYear(parseInt(e.target.value, 10))}
-              className="bg-slate-950 border border-slate-800 rounded-lg text-xs font-mono font-semibold text-white px-2.5 py-1.5 focus:outline-none cursor-pointer shrink-0"
-            >
-              {(analytics?.availableYears || [defaultYear]).map(yr => (
-                <option key={yr} value={yr} className="bg-slate-900 text-white">
-                  {yr}
-                </option>
-              ))}
-            </select>
+              <select
+                aria-label="Select year"
+                value={selectedYear}
+                onChange={e => setSelectedYear(parseInt(e.target.value, 10))}
+                className="bg-slate-950 border border-slate-800 rounded-lg text-xs font-mono font-semibold text-white px-2.5 py-1.5 focus:outline-none cursor-pointer shrink-0"
+              >
+                {yearOptions.map(yr => (
+                  <option key={yr} value={yr} className="bg-slate-900 text-white">
+                    {yr}
+                  </option>
+                ))}
+              </select>
 
             <button
               type="button"
@@ -803,7 +810,7 @@ export function AnalyticsView() {
 
           {/* Month-by-Month Comparison Table */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-            <div className="p-5 sm:p-6 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div className="p-5 sm:p-6 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div>
                 <h3 className="text-base font-semibold text-white">
                   {analytics.selectedYear} Month-by-Month Ledger
@@ -812,14 +819,33 @@ export function AnalyticsView() {
                   Side-by-side breakdown across all 12 months showing exact monthly change and category totals.
                 </p>
               </div>
-              {analytics.bestMonth && analytics.worstActiveMonth && (
-                <div className="text-xs font-mono text-slate-300 tabular-nums">
-                  Best vs Lowest gap:{' '}
-                  <span className="text-amber-300 font-bold">
-                    {formatNaira(analytics.bestVsWorstGapKobo)}
-                  </span>
+              <div className="flex flex-wrap items-center gap-3">
+                {analytics.bestMonth && analytics.worstActiveMonth && (
+                  <div className="text-xs font-mono text-slate-300 tabular-nums">
+                    Best vs Lowest gap:{' '}
+                    <span className="text-amber-300 font-bold">
+                      {formatNaira(analytics.bestVsWorstGapKobo)}
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1">
+                  <Calendar className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                  <span className="text-[11px] text-slate-400">Year:</span>
+                  <select
+                    aria-label="Ledger year"
+                    value={selectedYear}
+                    onChange={e => setSelectedYear(parseInt(e.target.value, 10))}
+                    className="bg-transparent text-xs font-mono font-semibold text-white focus:outline-none cursor-pointer py-0.5"
+                  >
+                    {yearOptions.map(yr => (
+                      <option key={yr} value={yr} className="bg-slate-900 text-white">
+                        {yr}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-              )}
+              </div>
             </div>
 
             {/* Desktop table */}
@@ -942,8 +968,39 @@ export function AnalyticsView() {
                 </p>
               </div>
 
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-                <div className="relative flex-1 sm:w-56">
+              <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5">
+                <select
+                  aria-label="Breakdown year"
+                  value={selectedYear}
+                  onChange={e => setSelectedYear(parseInt(e.target.value, 10))}
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono font-semibold text-white focus:outline-none focus:border-indigo-500 cursor-pointer"
+                >
+                  {yearOptions.map(yr => (
+                    <option key={yr} value={yr} className="bg-slate-900 text-white">
+                      {yr}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Breakdown month"
+                  value={selectedMonth}
+                  onChange={e =>
+                    setSelectedMonth(e.target.value === 'ALL' ? 'ALL' : parseInt(e.target.value, 10))
+                  }
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-semibold text-white focus:outline-none focus:border-indigo-500 cursor-pointer"
+                >
+                  <option value="ALL" className="bg-slate-900 text-white">
+                    Full Year
+                  </option>
+                  {FULL_MONTH_NAMES.map((name, idx) => (
+                    <option key={name} value={idx + 1} className="bg-slate-900 text-white">
+                      {name}
+                    </option>
+                  ))}
+                </select>
+
+                <div className="relative flex-1 sm:w-52">
                   <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"

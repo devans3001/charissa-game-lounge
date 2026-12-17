@@ -49,6 +49,9 @@ import {
   AnalyticsGameDetail,
   AnalyticsCategoryDetail,
   DailySeriesPoint,
+  AccountantLineEntry,
+  AccountantDailyBreakdownRow,
+  AccountantCategoryTotals,
 } from '../src/types/index.ts';
 
 const api = Router();
@@ -1147,6 +1150,276 @@ api.get('/transactions', authenticate, async (req: AuthRequest, res) => {
   });
 });
 
+function buildAccountantBooks(db: Awaited<ReturnType<typeof readDb>>, query: Record<string, any>) {
+  const startDate = typeof query.startDate === 'string' ? query.startDate.trim() : '';
+  const endDate = typeof query.endDate === 'string' ? query.endDate.trim() : '';
+  const category = typeof query.category === 'string' ? query.category.trim() : '';
+  const paymentMethod = typeof query.paymentMethod === 'string' ? query.paymentMethod.trim() : '';
+  const cashierId = typeof query.cashierId === 'string' ? query.cashierId.trim() : '';
+  const statusParam = typeof query.status === 'string' && query.status.trim() ? query.status.trim() : 'ACTIVE_ONLY';
+  const search = typeof query.search === 'string' ? query.search.toLowerCase().trim() : '';
+
+  const entries: AccountantLineEntry[] = [];
+
+  for (const t of db.transactions) {
+    if (statusParam === 'ACTIVE_ONLY') {
+      if (t.status === 'VOIDED') continue;
+    } else if (statusParam !== 'ALL') {
+      if (t.status !== statusParam) continue;
+    }
+
+    if (paymentMethod && t.paymentMethod !== paymentMethod) continue;
+    if (cashierId && t.cashierId !== cashierId) continue;
+    if (startDate && t.businessDate < startDate) continue;
+    if (endDate && t.businessDate > endDate) continue;
+
+    const rawItems: TransactionItem[] =
+      Array.isArray(t.items) && t.items.length > 0
+        ? t.items
+        : [
+            {
+              id: `${t.id}_item_0`,
+              gameId: t.gameId,
+              gameName: t.gameName,
+              gameCategory: t.gameCategory,
+              quantity: t.quantity || 1,
+              unitPriceKobo: t.unitPriceKobo || t.totalAmountKobo,
+              totalAmountKobo: t.totalAmountKobo,
+              coinsRequiredSnapshot: t.coinsRequiredSnapshot,
+              pricePerCoinKoboSnapshot: t.pricePerCoinKoboSnapshot,
+            },
+          ];
+
+    const totalItems = rawItems.length;
+    const isMulti = totalItems > 1;
+
+    rawItems.forEach((it, idx) => {
+      if (category && it.gameCategory !== category) return;
+
+      if (search) {
+        const hay = [
+          t.receiptNumber,
+          it.gameName,
+          t.customerName || '',
+          t.senderName || '',
+          t.paymentReference || '',
+          t.cashierName,
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(search)) return;
+      }
+
+      const qty = Math.max(1, it.quantity || 1);
+      const coinsCount =
+        it.gameCategory === 'COIN_GAME'
+          ? (it.coinsRequiredSnapshot || 0) * qty
+          : 0;
+
+      entries.push({
+        lineId: `${t.id}_${it.id || idx}`,
+        transactionId: t.id,
+        receiptNumber: t.receiptNumber,
+        businessDate: t.businessDate,
+        timestamp: t.timestamp,
+        createdAt: t.createdAt,
+        gameCategory: it.gameCategory,
+        gameId: it.gameId,
+        gameName: it.gameName,
+        quantity: qty,
+        unitPriceKobo: it.unitPriceKobo,
+        lineAmountKobo: it.totalAmountKobo,
+        coinsCount,
+        paymentMethod: t.paymentMethod,
+        paymentReference: t.paymentReference,
+        senderName: t.senderName,
+        customerName: t.customerName,
+        cashierId: t.cashierId,
+        cashierName: t.cashierName,
+        status: t.status,
+        isMultiItemReceipt: isMulti,
+        itemIndex: idx + 1,
+        itemTotalCount: totalItems,
+        receiptTotalKobo: t.totalAmountKobo,
+      });
+    });
+  }
+
+  const emptyCat = (): AccountantCategoryTotals => ({
+    revenueKobo: 0,
+    entryCount: 0,
+    quantityTotal: 0,
+    coinsTotal: 0,
+    cashKobo: 0,
+    posKobo: 0,
+    transferKobo: 0,
+  });
+
+  const byCategory: Record<GameCategory, AccountantCategoryTotals> = {
+    PS_GAME: emptyCat(),
+    SNOOKER: emptyCat(),
+    COIN_GAME: emptyCat(),
+  };
+
+  const byPaymentMethod = {
+    CASH: 0,
+    POS: 0,
+    BANK_TRANSFER: 0,
+  };
+
+  let totalRevenueKobo = 0;
+  const receiptIds = new Set<string>();
+  const dayMap = new Map<
+    string,
+    AccountantDailyBreakdownRow & { _receiptIds: Set<string> }
+  >();
+
+  for (const e of entries) {
+    totalRevenueKobo += e.lineAmountKobo;
+    receiptIds.add(e.transactionId);
+
+    const catStats = byCategory[e.gameCategory] || emptyCat();
+    catStats.revenueKobo += e.lineAmountKobo;
+    catStats.entryCount += 1;
+    catStats.quantityTotal += e.quantity;
+    catStats.coinsTotal += e.coinsCount;
+
+    if (e.paymentMethod === 'CASH') {
+      byPaymentMethod.CASH += e.lineAmountKobo;
+      catStats.cashKobo += e.lineAmountKobo;
+    } else if (e.paymentMethod === 'POS') {
+      byPaymentMethod.POS += e.lineAmountKobo;
+      catStats.posKobo += e.lineAmountKobo;
+    } else {
+      byPaymentMethod.BANK_TRANSFER += e.lineAmountKobo;
+      catStats.transferKobo += e.lineAmountKobo;
+    }
+    byCategory[e.gameCategory] = catStats;
+
+    let day = dayMap.get(e.businessDate);
+    if (!day) {
+      day = {
+        date: e.businessDate,
+        psRevenueKobo: 0,
+        psCount: 0,
+        psQty: 0,
+        snookerRevenueKobo: 0,
+        snookerCount: 0,
+        snookerQty: 0,
+        coinRevenueKobo: 0,
+        coinCount: 0,
+        coinQty: 0,
+        coinsSold: 0,
+        cashKobo: 0,
+        posKobo: 0,
+        transferKobo: 0,
+        totalRevenueKobo: 0,
+        entryCount: 0,
+        receiptCount: 0,
+        _receiptIds: new Set<string>(),
+      };
+      dayMap.set(e.businessDate, day);
+    }
+
+    day.totalRevenueKobo += e.lineAmountKobo;
+    day.entryCount += 1;
+    day._receiptIds.add(e.transactionId);
+
+    if (e.gameCategory === 'PS_GAME') {
+      day.psRevenueKobo += e.lineAmountKobo;
+      day.psCount += 1;
+      day.psQty += e.quantity;
+    } else if (e.gameCategory === 'SNOOKER') {
+      day.snookerRevenueKobo += e.lineAmountKobo;
+      day.snookerCount += 1;
+      day.snookerQty += e.quantity;
+    } else if (e.gameCategory === 'COIN_GAME') {
+      day.coinRevenueKobo += e.lineAmountKobo;
+      day.coinCount += 1;
+      day.coinQty += e.quantity;
+      day.coinsSold += e.coinsCount;
+    }
+
+    if (e.paymentMethod === 'CASH') day.cashKobo += e.lineAmountKobo;
+    else if (e.paymentMethod === 'POS') day.posKobo += e.lineAmountKobo;
+    else day.transferKobo += e.lineAmountKobo;
+  }
+
+  const daySort = query.daySort === 'oldest' ? 'oldest' : 'newest';
+  const dailyBreakdown: AccountantDailyBreakdownRow[] = Array.from(dayMap.values())
+    .map(({ _receiptIds, ...rest }) => ({
+      ...rest,
+      receiptCount: _receiptIds.size,
+    }))
+    .sort((a, b) =>
+      daySort === 'oldest' ? a.date.localeCompare(b.date) : b.date.localeCompare(a.date)
+    );
+
+  const sort = typeof query.sort === 'string' ? query.sort : 'newest';
+  if (sort === 'newest') {
+    entries.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  } else if (sort === 'oldest') {
+    entries.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+  } else if (sort === 'amount_desc') {
+    entries.sort((a, b) => b.lineAmountKobo - a.lineAmountKobo);
+  } else if (sort === 'amount_asc') {
+    entries.sort((a, b) => a.lineAmountKobo - b.lineAmountKobo);
+  }
+
+  const cashierMap = new Map<string, string>();
+  for (const u of db.users) {
+    if (u.role === 'CASHIER' || u.role === 'ADMIN' || u.role === 'DEVELOPER') {
+      cashierMap.set(u.id, u.name);
+    }
+  }
+  for (const t of db.transactions) {
+    if (!cashierMap.has(t.cashierId)) {
+      cashierMap.set(t.cashierId, t.cashierName);
+    }
+  }
+  const cashiers = Array.from(cashierMap.entries())
+    .map(([id, name]) => ({ id, name }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  return {
+    entries,
+    dailyBreakdown,
+    cashiers,
+    summary: {
+      totalRevenueKobo,
+      entryCount: entries.length,
+      receiptCount: receiptIds.size,
+      byCategory,
+      byPaymentMethod,
+    },
+  };
+}
+
+api.get('/transactions/accountant-view', authenticate, requireFinancialOrAdmin, async (req: AuthRequest, res) => {
+  const db = await readDb();
+  const { entries, dailyBreakdown, cashiers, summary } = buildAccountantBooks(db, req.query as Record<string, any>);
+
+  const page = Math.max(1, parseInt((req.query.page as string) || '1', 10));
+  const limit = Math.max(1, Math.min(200, parseInt((req.query.limit as string) || '50', 10)));
+  const total = entries.length;
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const safePage = Math.min(page, totalPages);
+  const paginated = entries.slice((safePage - 1) * limit, safePage * limit);
+  const pageTotalKobo = paginated.reduce((acc, e) => acc + e.lineAmountKobo, 0);
+
+  res.json({
+    entries: paginated,
+    total,
+    page: safePage,
+    limit,
+    totalPages,
+    pageTotalKobo,
+    dailyBreakdown,
+    cashiers,
+    summary,
+  });
+});
+
 api.get('/transactions/:id', authenticate, async (req: AuthRequest, res) => {
   const db = await readDb();
   const txn = db.transactions.find(t => t.id === req.params.id);
@@ -1442,11 +1715,13 @@ api.post('/transactions/:id/request-correction', authenticate, async (req: AuthR
 
 api.get('/correction-requests', authenticate, async (req: AuthRequest, res) => {
   const db = await readDb();
-  let list = db.correctionRequests;
+  let list = [...db.correctionRequests];
 
   if (req.user!.role === 'CASHIER') {
     list = list.filter(r => r.cashierId === req.user!.id);
   }
+
+  list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
   res.json({ requests: list });
 });
@@ -2480,8 +2755,11 @@ api.get('/analytics/monthly', authenticate, requireFinancialOrAdmin, async (req:
     }
   }
 
-  // Available years sorted descending
+  // Available years sorted descending (always include recent previous years back 4 years + any txn years)
   const yearSet = new Set<number>([currentYear, selectedYear]);
+  for (let y = currentYear; y >= currentYear - 4; y--) {
+    yearSet.add(y);
+  }
   for (const t of db.transactions) {
     if (t.businessDate && t.businessDate.length >= 4) {
       const yr = parseInt(t.businessDate.slice(0, 4), 10);
@@ -4742,6 +5020,64 @@ api.get('/export/transactions.csv', authenticate, requireFinancialOrAdmin, async
     escapeCsv(t.cashierName),
     escapeCsv(t.status),
     escapeCsv(t.voidReason || ''),
+  ]);
+
+  const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+  res.send(csvContent);
+});
+
+api.get('/export/accountant-entries.csv', authenticate, requireFinancialOrAdmin, async (req: AuthRequest, res) => {
+  const db = await readDb();
+  const { entries } = buildAccountantBooks(db, req.query as Record<string, any>);
+
+  res.setHeader('Content-Type', 'text/csv');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="accountant_single_entries_${getLagosDateString(new Date())}.csv"`
+  );
+
+  const headers = [
+    'Receipt Number',
+    'Item Split',
+    'Date (Lagos)',
+    'Timestamp',
+    'Category',
+    'Game / Item',
+    'Quantity',
+    'Coins',
+    'Unit Price (NGN)',
+    'Line Amount (NGN)',
+    'Receipt Total (NGN)',
+    'Payment Method',
+    'Customer / Sender',
+    'Payment Reference',
+    'Cashier',
+    'Status',
+  ];
+
+  const escapeCsv = (val: any) => {
+    if (val === undefined || val === null) return '""';
+    const str = String(val).replace(/"/g, '""');
+    return `"${str}"`;
+  };
+
+  const rows = entries.map(e => [
+    escapeCsv(e.receiptNumber),
+    escapeCsv(e.isMultiItemReceipt ? `${e.itemIndex} of ${e.itemTotalCount}` : 'Single'),
+    escapeCsv(e.businessDate),
+    escapeCsv(e.timestamp),
+    escapeCsv(e.gameCategory),
+    escapeCsv(e.gameName),
+    escapeCsv(e.quantity),
+    escapeCsv(e.coinsCount || ''),
+    escapeCsv((e.unitPriceKobo / 100).toFixed(2)),
+    escapeCsv((e.lineAmountKobo / 100).toFixed(2)),
+    escapeCsv((e.receiptTotalKobo / 100).toFixed(2)),
+    escapeCsv(e.paymentMethod),
+    escapeCsv(e.senderName || e.customerName || ''),
+    escapeCsv(e.paymentReference || ''),
+    escapeCsv(e.cashierName),
+    escapeCsv(e.status),
   ]);
 
   const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');

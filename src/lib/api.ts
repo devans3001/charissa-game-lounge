@@ -18,6 +18,7 @@ import {
   AppSettings,
   DashboardStats,
   MonthlyAnalyticsData,
+  AccountantViewResponse,
   PaymentMethod,
   GameCategory,
 } from '../types/index.ts';
@@ -209,6 +210,25 @@ export const api = {
         limit: number;
         totalPages: number;
       }>(`/api/transactions?${query.toString()}`);
+    },
+    accountantView: (params: {
+      page?: number;
+      limit?: number;
+      search?: string;
+      category?: string;
+      paymentMethod?: string;
+      status?: string;
+      cashierId?: string;
+      startDate?: string;
+      endDate?: string;
+      sort?: string;
+      daySort?: string;
+    } = {}) => {
+      const query = new URLSearchParams();
+      Object.entries(params).forEach(([k, v]) => {
+        if (v !== undefined && v !== '') query.append(k, String(v));
+      });
+      return request<AccountantViewResponse>(`/api/transactions/accountant-view?${query.toString()}`);
     },
     get: (id: string) =>
       request<{ transaction: Transaction }>(`/api/transactions/${id}`),

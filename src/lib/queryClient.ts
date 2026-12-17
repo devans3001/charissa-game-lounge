@@ -22,6 +22,8 @@ export const queryKeys = {
     ['monthlyAnalytics', { year, month }] as const,
   transactions: (params: Record<string, any>) =>
     ['transactions', params] as const,
+  accountantView: (params: Record<string, any>) =>
+    ['accountantView', params] as const,
   games: (all?: boolean) => ['games', { all: !!all }] as const,
   settings: () => ['settings'] as const,
   shiftStats: () => ['shiftStats'] as const,
