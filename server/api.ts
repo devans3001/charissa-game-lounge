@@ -429,7 +429,7 @@ api.post('/games', authenticate, requireAdminOrDeveloper, async (req: AuthReques
     return;
   }
 
-  const validCategories: GameCategory[] = ['PS_GAME', 'SNOOKER', 'COIN_GAME'];
+  const validCategories: GameCategory[] = ['PS_GAME', 'SNOOKER', 'COIN_GAME', 'BOARD_GAME'];
   if (!validCategories.includes(category)) {
     res.status(400).json({ error: 'Invalid game category' });
     return;
@@ -1259,6 +1259,7 @@ function buildAccountantBooks(db: Awaited<ReturnType<typeof readDb>>, query: Rec
     PS_GAME: emptyCat(),
     SNOOKER: emptyCat(),
     COIN_GAME: emptyCat(),
+    BOARD_GAME: emptyCat(),
   };
 
   const byPaymentMethod = {
@@ -1310,6 +1311,9 @@ function buildAccountantBooks(db: Awaited<ReturnType<typeof readDb>>, query: Rec
         coinCount: 0,
         coinQty: 0,
         coinsSold: 0,
+        boardRevenueKobo: 0,
+        boardCount: 0,
+        boardQty: 0,
         cashKobo: 0,
         posKobo: 0,
         transferKobo: 0,
@@ -1338,6 +1342,10 @@ function buildAccountantBooks(db: Awaited<ReturnType<typeof readDb>>, query: Rec
       day.coinCount += 1;
       day.coinQty += e.quantity;
       day.coinsSold += e.coinsCount;
+    } else if (e.gameCategory === 'BOARD_GAME') {
+      day.boardRevenueKobo = (day.boardRevenueKobo || 0) + e.lineAmountKobo;
+      day.boardCount = (day.boardCount || 0) + 1;
+      day.boardQty = (day.boardQty || 0) + e.quantity;
     }
 
     if (e.paymentMethod === 'CASH') day.cashKobo += e.lineAmountKobo;
@@ -2557,6 +2565,7 @@ api.get('/dashboard/stats', authenticate, async (req: AuthRequest, res) => {
     PS_GAME: { revenueKobo: 0, count: 0 },
     SNOOKER: { revenueKobo: 0, count: 0 },
     COIN_GAME: { revenueKobo: 0, count: 0 },
+    BOARD_GAME: { revenueKobo: 0, count: 0 },
   };
 
   const gameMap: Record<string, { gameName: string; category: GameCategory; revenueKobo: number; count: number }> = {};
@@ -2797,9 +2806,11 @@ api.get('/analytics/monthly', authenticate, requireFinancialOrAdmin, async (req:
     psRevenueKobo: number;
     snookerRevenueKobo: number;
     coinRevenueKobo: number;
+    boardRevenueKobo: number;
     psPlays: number;
     snookerPlays: number;
     coinPlays: number;
+    boardPlays: number;
     voidedCount: number;
     voidedAmountKobo: number;
     games: Record<string, { gameName: string; category: GameCategory; revenueKobo: number; playsCount: number }>;
@@ -2815,9 +2826,11 @@ api.get('/analytics/monthly', authenticate, requireFinancialOrAdmin, async (req:
     psRevenueKobo: 0,
     snookerRevenueKobo: 0,
     coinRevenueKobo: 0,
+    boardRevenueKobo: 0,
     psPlays: 0,
     snookerPlays: 0,
     coinPlays: 0,
+    boardPlays: 0,
     voidedCount: 0,
     voidedAmountKobo: 0,
     games: {},
@@ -2848,6 +2861,9 @@ api.get('/analytics/monthly', authenticate, requireFinancialOrAdmin, async (req:
       } else if (line.cat === 'COIN_GAME') {
         bucket.coinRevenueKobo += line.amount;
         bucket.coinPlays += line.qty;
+      } else if (line.cat === 'BOARD_GAME') {
+        bucket.boardRevenueKobo += line.amount;
+        bucket.boardPlays += line.qty;
       }
 
       if (!bucket.games[line.gameId]) {
@@ -2934,9 +2950,11 @@ api.get('/analytics/monthly', authenticate, requireFinancialOrAdmin, async (req:
       psRevenueKobo: b.psRevenueKobo,
       snookerRevenueKobo: b.snookerRevenueKobo,
       coinRevenueKobo: b.coinRevenueKobo,
+      boardRevenueKobo: b.boardRevenueKobo,
       psPlays: b.psPlays,
       snookerPlays: b.snookerPlays,
       coinPlays: b.coinPlays,
+      boardPlays: b.boardPlays,
       voidedCount: b.voidedCount,
       voidedAmountKobo: b.voidedAmountKobo,
       prevMonthDeltaKobo,
@@ -3000,26 +3018,32 @@ api.get('/analytics/monthly', authenticate, requireFinancialOrAdmin, async (req:
       ? Math.round(currentBucket.revenueKobo / currentBucket.transactionCount)
       : 0;
 
-  const categoriesOrder: GameCategory[] = ['PS_GAME', 'SNOOKER', 'COIN_GAME'];
+  const categoriesOrder: GameCategory[] = ['PS_GAME', 'SNOOKER', 'COIN_GAME', 'BOARD_GAME'];
   const categoryDetails: AnalyticsCategoryDetail[] = categoriesOrder.map(cat => {
     const rev =
       cat === 'PS_GAME'
         ? currentBucket.psRevenueKobo
         : cat === 'SNOOKER'
         ? currentBucket.snookerRevenueKobo
-        : currentBucket.coinRevenueKobo;
+        : cat === 'COIN_GAME'
+        ? currentBucket.coinRevenueKobo
+        : currentBucket.boardRevenueKobo;
     const plays =
       cat === 'PS_GAME'
         ? currentBucket.psPlays
         : cat === 'SNOOKER'
         ? currentBucket.snookerPlays
-        : currentBucket.coinPlays;
+        : cat === 'COIN_GAME'
+        ? currentBucket.coinPlays
+        : currentBucket.boardPlays;
     const prevRev =
       cat === 'PS_GAME'
         ? comparisonBucket.psRevenueKobo
         : cat === 'SNOOKER'
         ? comparisonBucket.snookerRevenueKobo
-        : comparisonBucket.coinRevenueKobo;
+        : cat === 'COIN_GAME'
+        ? comparisonBucket.coinRevenueKobo
+        : comparisonBucket.boardRevenueKobo;
 
     const diffKobo = rev - prevRev;
     const diffPct = prevRev > 0 ? Number(((diffKobo / prevRev) * 100).toFixed(1)) : null;
@@ -3145,6 +3169,8 @@ api.get('/analytics/monthly', authenticate, requireFinancialOrAdmin, async (req:
         ? 'PlayStation'
         : topCategory.category === 'SNOOKER'
         ? 'Snooker'
+        : topCategory.category === 'BOARD_GAME'
+        ? 'Board Games'
         : 'Coin Games';
     insights.push(
       `${catLabel} led ${periodLabel} revenue at ${formatNairaSimple(topCategory.revenueKobo)} (${topCategory.sharePct}% share across ${topCategory.playsCount} plays).`
@@ -3180,13 +3206,17 @@ api.get('/analytics/monthly', authenticate, requireFinancialOrAdmin, async (req:
         ? allTimeBucket.psRevenueKobo
         : cat === 'SNOOKER'
         ? allTimeBucket.snookerRevenueKobo
-        : allTimeBucket.coinRevenueKobo;
+        : cat === 'COIN_GAME'
+        ? allTimeBucket.coinRevenueKobo
+        : allTimeBucket.boardRevenueKobo;
     const plays =
       cat === 'PS_GAME'
         ? allTimeBucket.psPlays
         : cat === 'SNOOKER'
         ? allTimeBucket.snookerPlays
-        : allTimeBucket.coinPlays;
+        : cat === 'COIN_GAME'
+        ? allTimeBucket.coinPlays
+        : allTimeBucket.boardPlays;
     const sharePct =
       allTimeBucket.revenueKobo > 0
         ? Number(((rev / allTimeBucket.revenueKobo) * 100).toFixed(1))

@@ -41,12 +41,14 @@ const FULL_MONTH_NAMES = [
 function getCategoryLabel(cat: GameCategory): string {
   if (cat === 'PS_GAME') return 'PlayStation';
   if (cat === 'SNOOKER') return 'Snooker';
+  if (cat === 'BOARD_GAME') return 'Board Games';
   return 'Coin Games';
 }
 
 function getCategoryDotClass(cat: GameCategory): string {
   if (cat === 'PS_GAME') return 'bg-indigo-400';
   if (cat === 'SNOOKER') return 'bg-emerald-400';
+  if (cat === 'BOARD_GAME') return 'bg-purple-400';
   return 'bg-amber-400';
 }
 
@@ -296,13 +298,15 @@ export function AnalyticsView() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-800">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-800">
                 {analytics.allTimeSummary.categories.map(cat => {
                   const barFill =
                     cat.category === 'PS_GAME'
                       ? 'bg-indigo-500'
                       : cat.category === 'SNOOKER'
                       ? 'bg-emerald-500'
+                      : cat.category === 'BOARD_GAME'
+                      ? 'bg-purple-500'
                       : 'bg-amber-500';
                   const hasRevenue = cat.revenueKobo > 0;
                   return (
@@ -509,6 +513,9 @@ export function AnalyticsView() {
                   <span className="inline-flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-sm bg-amber-500" /> Coin Games
                   </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-purple-500" /> Board Games
+                  </span>
                 </>
               )}
             </div>
@@ -549,6 +556,9 @@ export function AnalyticsView() {
                     m.revenueKobo > 0 ? Math.round((m.snookerRevenueKobo / maxMonthlyRevenueKobo) * 100) : 0;
                   const coinPct =
                     m.revenueKobo > 0 ? Math.round((m.coinRevenueKobo / maxMonthlyRevenueKobo) * 100) : 0;
+                  const boardRevenueKobo = m.boardRevenueKobo || 0;
+                  const boardPct =
+                    m.revenueKobo > 0 ? Math.round((boardRevenueKobo / maxMonthlyRevenueKobo) * 100) : 0;
 
                   return (
                     <button
@@ -603,6 +613,12 @@ export function AnalyticsView() {
                             <div
                               style={{ height: `${(m.coinRevenueKobo / m.revenueKobo) * 100}%` }}
                               className="w-full bg-amber-500"
+                            />
+                          )}
+                          {boardPct > 0 && (
+                            <div
+                              style={{ height: `${(boardRevenueKobo / m.revenueKobo) * 100}%` }}
+                              className="w-full bg-purple-500"
                             />
                           )}
                         </div>
@@ -673,7 +689,7 @@ export function AnalyticsView() {
                   <span className="text-xs text-slate-400">vs {analytics.selectedSummary.previousLabel}</span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
                   {analytics.categoryDetails.map(cat => (
                     <div
                       key={cat.category}
@@ -860,6 +876,7 @@ export function AnalyticsView() {
                     <th className="py-3 px-4 font-semibold text-right">PlayStation</th>
                     <th className="py-3 px-4 font-semibold text-right">Snooker</th>
                     <th className="py-3 px-4 font-semibold text-right">Coin Games</th>
+                    <th className="py-3 px-4 font-semibold text-right">Board Games</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/80 font-mono tabular-nums">
@@ -909,6 +926,9 @@ export function AnalyticsView() {
                         </td>
                         <td className="py-3 px-4 text-right text-slate-400">
                           {formatNaira(m.coinRevenueKobo)}
+                        </td>
+                        <td className="py-3 px-4 text-right text-slate-400">
+                          {formatNaira(m.boardRevenueKobo || 0)}
                         </td>
                       </tr>
                     );
@@ -1021,6 +1041,7 @@ export function AnalyticsView() {
                   <option value="PS_GAME">PlayStation</option>
                   <option value="SNOOKER">Snooker</option>
                   <option value="COIN_GAME">Coin Games</option>
+                  <option value="BOARD_GAME">Board Games</option>
                 </select>
 
                 <button

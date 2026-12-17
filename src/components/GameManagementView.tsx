@@ -170,14 +170,17 @@ export function GameManagementView() {
       setSaving(true);
       setError(null);
 
-      const standardPriceKobo = nairaToKobo(formStandardPriceNaira);
+      const standardPriceKobo =
+        formCategory === 'BOARD_GAME' && !editingGame
+          ? 0
+          : nairaToKobo(formStandardPriceNaira);
       const coinsRequired = parseInt(formCoinsRequired, 10) || 1;
 
       await saveGameMutation.mutateAsync({
         gameId: editingGame?.id,
         name: formName.trim(),
         category: formCategory,
-        description: formDescription.trim(),
+        description: formCategory === 'BOARD_GAME' && !editingGame ? '' : formDescription.trim(),
         standardPriceKobo,
         coinsRequired,
       });
@@ -213,7 +216,7 @@ export function GameManagementView() {
             Game Catalog & Pricing Management
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Configure PS games, Snooker frame rates, and coin requirements per arcade play
+            Configure PS games, Snooker rates, Coin arcade plays, and Board games
           </p>
         </div>
 
@@ -306,6 +309,8 @@ export function GameManagementView() {
                       ? 'PlayStation'
                       : game.category === 'SNOOKER'
                       ? 'Snooker Table'
+                      : game.category === 'BOARD_GAME'
+                      ? 'Board Game'
                       : 'Coin Arcade'}
                   </span>
                 </div>
@@ -340,9 +345,13 @@ export function GameManagementView() {
                   </>
                 ) : (
                   <div className="flex justify-between items-baseline text-xs">
-                    <span className="font-semibold text-slate-300">Standard Play Price:</span>
+                    <span className="font-semibold text-slate-300">
+                      {game.category === 'BOARD_GAME' ? 'Board Game Rate:' : 'Standard Play Price:'}
+                    </span>
                     <span className="font-mono font-bold text-emerald-400 text-sm">
-                      {formatNaira(game.calculatedPriceKobo)}
+                      {game.category === 'BOARD_GAME' && game.calculatedPriceKobo === 0
+                        ? '₦0.00 (Free)'
+                        : formatNaira(game.calculatedPriceKobo)}
                     </span>
                   </div>
                 )}
@@ -422,26 +431,37 @@ export function GameManagementView() {
                   <label className="block text-xs font-semibold text-slate-300 mb-1">Category *</label>
                   <select
                     value={formCategory}
-                    onChange={e => setFormCategory(e.target.value as GameCategory)}
+                    onChange={e => {
+                      const next = e.target.value as GameCategory;
+                      setFormCategory(next);
+                      if (next === 'BOARD_GAME') {
+                        setFormStandardPriceNaira('0');
+                      } else if (formStandardPriceNaira === '0') {
+                        setFormStandardPriceNaira('1500');
+                      }
+                    }}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white outline-none"
                   >
                     <option value="PS_GAME">PlayStation Game (PS Games)</option>
                     <option value="SNOOKER">Snooker Table (Standalone Category)</option>
                     <option value="COIN_GAME">Coin Game (Coins × Price per Coin)</option>
+                    <option value="BOARD_GAME">Board Games (Chess, Scrabble, Ludo, etc.)</option>
                   </select>
                 </div>
               )}
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">Description (Optional)</label>
-                <input
-                  type="text"
-                  value={formDescription}
-                  onChange={e => setFormDescription(e.target.value)}
-                  placeholder="e.g. DualShock 5 multiplayer cabinet"
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-white focus:border-indigo-500 outline-none"
-                />
-              </div>
+              {!(formCategory === 'BOARD_GAME' && !editingGame) && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">Description (Optional)</label>
+                  <input
+                    type="text"
+                    value={formDescription}
+                    onChange={e => setFormDescription(e.target.value)}
+                    placeholder="e.g. DualShock 5 multiplayer cabinet"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-white focus:border-indigo-500 outline-none"
+                  />
+                </div>
+              )}
 
               {/* Price configuration */}
               {formCategory === 'COIN_GAME' ? (
@@ -471,13 +491,19 @@ export function GameManagementView() {
                     </span>
                   </div>
                 </div>
+              ) : formCategory === 'BOARD_GAME' && !editingGame ? (
+                <div className="p-3 bg-slate-950 border border-slate-800 rounded-xl text-[11px] text-slate-400">
+                  Board games only require a name and category (defaults to ₦0.00; you can set a rate anytime via Edit).
+                </div>
               ) : (
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">Standard Play Price (₦) *</label>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                    {formCategory === 'BOARD_GAME' ? 'Play Price (₦, optional 0 for free)' : 'Standard Play Price (₦) *'}
+                  </label>
                   <input
                     type="number"
                     min="0"
-                    required
+                    required={formCategory !== 'BOARD_GAME'}
                     value={formStandardPriceNaira}
                     onChange={e => setFormStandardPriceNaira(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-white font-mono focus:border-indigo-500 outline-none"

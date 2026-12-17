@@ -13,7 +13,7 @@ export interface User {
   lastLoginAt?: string;
 }
 
-export type GameCategory = 'PS_GAME' | 'SNOOKER' | 'COIN_GAME';
+export type GameCategory = 'PS_GAME' | 'SNOOKER' | 'COIN_GAME' | 'BOARD_GAME';
 
 export interface Game {
   id: string;
@@ -367,9 +367,11 @@ export interface MonthlySeriesPoint {
   psRevenueKobo: number;
   snookerRevenueKobo: number;
   coinRevenueKobo: number;
+  boardRevenueKobo?: number;
   psPlays: number;
   snookerPlays: number;
   coinPlays: number;
+  boardPlays?: number;
   voidedCount: number;
   voidedAmountKobo: number;
   prevMonthDeltaKobo: number | null;
@@ -497,6 +499,9 @@ export interface AccountantDailyBreakdownRow {
   coinCount: number;
   coinQty: number;
   coinsSold: number;
+  boardRevenueKobo?: number;
+  boardCount?: number;
+  boardQty?: number;
   cashKobo: number;
   posKobo: number;
   transferKobo: number;

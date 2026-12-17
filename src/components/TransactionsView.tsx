@@ -649,6 +649,7 @@ export function TransactionsView({ onNavigateToFixRequests }: TransactionsViewPr
             <option value="PS_GAME">PlayStation</option>
             <option value="SNOOKER">Snooker</option>
             <option value="COIN_GAME">Coin Games</option>
+            <option value="BOARD_GAME">Board Games</option>
           </select>
 
           {/* Payment Method */}

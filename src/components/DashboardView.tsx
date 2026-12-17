@@ -385,6 +385,8 @@ export function DashboardView({
                   ? 'PlayStation Games'
                   : cat.category === 'SNOOKER'
                   ? 'Snooker Tables'
+                  : cat.category === 'BOARD_GAME'
+                  ? 'Board Games'
                   : 'Coin Arcade Games';
 
               const percent = stats.totalRevenueKobo
@@ -404,6 +406,8 @@ export function DashboardView({
                           ? 'bg-indigo-500'
                           : cat.category === 'SNOOKER'
                           ? 'bg-emerald-500'
+                          : cat.category === 'BOARD_GAME'
+                          ? 'bg-purple-500'
                           : 'bg-amber-500'
                       }`}
                       style={{ width: `${percent}%` }}

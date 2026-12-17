@@ -19,6 +19,7 @@ import {
   Gamepad2,
   Coins,
   CircleDot,
+  Dices,
   ListOrdered,
   CalendarDays,
   Printer,
@@ -78,12 +79,14 @@ function formatDayLabel(ymd: string): string {
 function categoryLabel(cat: GameCategory): string {
   if (cat === 'PS_GAME') return 'PlayStation';
   if (cat === 'SNOOKER') return 'Snooker';
+  if (cat === 'BOARD_GAME') return 'Board Games';
   return 'Coin Games';
 }
 
 function categoryTagClass(cat: GameCategory): string {
   if (cat === 'PS_GAME') return 'text-indigo-300 bg-indigo-500/10 border-indigo-500/30';
   if (cat === 'SNOOKER') return 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30';
+  if (cat === 'BOARD_GAME') return 'text-purple-300 bg-purple-500/10 border-purple-500/30';
   return 'text-amber-300 bg-amber-500/10 border-amber-500/30';
 }
 
@@ -216,6 +219,7 @@ export function AccountView() {
   const psCat = summary?.byCategory.PS_GAME;
   const snookerCat = summary?.byCategory.SNOOKER;
   const coinCat = summary?.byCategory.COIN_GAME;
+  const boardCat = summary?.byCategory.BOARD_GAME;
   const includesVoided = status === 'ALL' || status === 'VOIDED';
 
   const inspectedTxn: Transaction | undefined = inspectedTxnData?.transaction;
@@ -394,6 +398,7 @@ export function AccountView() {
             <option value="PS_GAME">PlayStation Only</option>
             <option value="SNOOKER">Snooker Only</option>
             <option value="COIN_GAME">Coin Games Only</option>
+            <option value="BOARD_GAME">Board Games Only</option>
           </select>
 
           <select
@@ -477,7 +482,7 @@ export function AccountView() {
       )}
 
       {/* Category & Period Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-2">
           <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             <span>Total Books</span>
@@ -528,6 +533,14 @@ export function AccountView() {
               icon: Coins,
               accent: 'text-amber-400',
               activeBorder: 'border-amber-500/60 bg-amber-950/20',
+            },
+            {
+              cat: 'BOARD_GAME' as GameCategory,
+              title: 'Board Games',
+              stats: boardCat,
+              icon: Dices,
+              accent: 'text-purple-400',
+              activeBorder: 'border-purple-500/60 bg-purple-950/20',
             },
           ]
         ).map(card => {
@@ -846,7 +859,7 @@ export function AccountView() {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-800/80 text-[11px] font-mono tabular-nums">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-800/80 text-[11px] font-mono tabular-nums">
                       <div>
                         <div className="text-slate-500">PlayStation</div>
                         <div className="text-indigo-300 font-semibold">{formatNaira(day.psRevenueKobo)}</div>
@@ -858,6 +871,10 @@ export function AccountView() {
                       <div>
                         <div className="text-slate-500">Coins ({day.coinsSold}c)</div>
                         <div className="text-amber-300 font-semibold">{formatNaira(day.coinRevenueKobo)}</div>
+                      </div>
+                      <div>
+                        <div className="text-slate-500">Board Games</div>
+                        <div className="text-purple-300 font-semibold">{formatNaira(day.boardRevenueKobo || 0)}</div>
                       </div>
                     </div>
                   </div>
@@ -873,6 +890,7 @@ export function AccountView() {
                       <th className="py-3 px-3 text-right">PlayStation</th>
                       <th className="py-3 px-3 text-right">Snooker</th>
                       <th className="py-3 px-3 text-right">Coin Games</th>
+                      <th className="py-3 px-3 text-right">Board Games</th>
                       <th className="py-3 px-3 text-right">Coins</th>
                       <th className="py-3 px-3 text-right">Cash</th>
                       <th className="py-3 px-3 text-right">POS</th>
@@ -904,6 +922,10 @@ export function AccountView() {
                         <td className="py-3 px-3 text-right font-mono tabular-nums text-amber-300 whitespace-nowrap">
                           <div>{formatNaira(day.coinRevenueKobo)}</div>
                           <div className="text-[10px] text-slate-500">{day.coinCount} lines</div>
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-300 whitespace-nowrap">
+                          <div>{formatNaira(day.boardRevenueKobo || 0)}</div>
+                          <div className="text-[10px] text-slate-500">{day.boardCount || 0} lines</div>
                         </td>
                         <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-300 whitespace-nowrap">
                           {day.coinsSold}
@@ -939,6 +961,9 @@ export function AccountView() {
                       </td>
                       <td className="py-3 px-3 text-right text-amber-300">
                         {formatNaira(coinCat?.revenueKobo || 0)}
+                      </td>
+                      <td className="py-3 px-3 text-right text-purple-300">
+                        {formatNaira(boardCat?.revenueKobo || 0)}
                       </td>
                       <td className="py-3 px-3 text-right text-slate-200">
                         {coinCat?.coinsTotal || 0}

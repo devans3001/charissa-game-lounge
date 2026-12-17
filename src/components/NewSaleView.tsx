@@ -35,7 +35,8 @@ import {
   Landmark,
   Copy,
   ShoppingCart,
-  Calendar
+  Calendar,
+  Dices
 } from 'lucide-react';
 import { GameCatalogSkeleton, GameDataLoadingOverlay, GameInlineLoader } from './game-ui/index.ts';
 
@@ -1110,7 +1111,7 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                   <Gamepad2 className="w-8 h-8 text-slate-600 mx-auto" />
                   <p className="text-xs font-semibold text-slate-300">No games added to customer tab yet</p>
                   <p className="text-[11px] text-slate-500">
-                    Click any PlayStation game, Snooker table, or Coin arcade from the catalog on the right to add to this customer's bill.
+                    Click any PlayStation game, Snooker table, Coin arcade, or Board game from the catalog on the right to add to this customer's bill.
                   </p>
                 </div>
               ) : (
@@ -1124,7 +1125,13 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                         <div className="flex items-center gap-2">
                           <span className="text-xs font-bold text-white truncate">{item.gameName}</span>
                           <span className="text-[10px] px-1.5 py-0.5 rounded font-mono bg-slate-800 text-slate-400">
-                            {item.gameCategory === 'PS_GAME' ? 'PS' : item.gameCategory === 'SNOOKER' ? 'Snooker' : 'Arcade'}
+                            {item.gameCategory === 'PS_GAME'
+                              ? 'PS'
+                              : item.gameCategory === 'SNOOKER'
+                              ? 'Snooker'
+                              : item.gameCategory === 'BOARD_GAME'
+                              ? 'Board'
+                              : 'Arcade'}
                           </span>
                         </div>
                         <div className="text-[11px] text-slate-400 font-mono mt-0.5">
@@ -1858,6 +1865,19 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                 <Coins className="w-3.5 h-3.5 text-amber-400" />
                 Coin Arcade ({games.filter(g => g.category === 'COIN_GAME').length})
               </button>
+
+              <button
+                type="button"
+                onClick={() => setCatalogCategory('BOARD_GAME')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 ${
+                  catalogCategory === 'BOARD_GAME'
+                    ? 'bg-purple-600 text-white'
+                    : 'bg-slate-950 border border-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                <Dices className="w-3.5 h-3.5 text-purple-400" />
+                Board Games ({games.filter(g => g.category === 'BOARD_GAME').length})
+              </button>
             </div>
 
             {/* Quick Coin Options — shown directly under Coin Arcade tab (adds to active customer tab) */}
@@ -1965,6 +1985,7 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                   const alreadyInCart = cartItems.find(it => it.gameId === game.id);
                   const isPs = game.category === 'PS_GAME';
                   const isSnooker = game.category === 'SNOOKER';
+                  const isBoard = game.category === 'BOARD_GAME';
 
                   return (
                     <div
@@ -1985,6 +2006,8 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                                   ? 'bg-indigo-600/20 text-indigo-400'
                                   : isSnooker
                                   ? 'bg-emerald-600/20 text-emerald-400'
+                                  : isBoard
+                                  ? 'bg-purple-600/20 text-purple-400'
                                   : 'bg-amber-600/20 text-amber-400'
                               }`}
                             >
@@ -1992,6 +2015,8 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                                 <Gamepad2 className="w-4 h-4" />
                               ) : isSnooker ? (
                                 <CircleDot className="w-4 h-4" />
+                              ) : isBoard ? (
+                                <Dices className="w-4 h-4" />
                               ) : (
                                 <Coins className="w-4 h-4" />
                               )}
@@ -2018,10 +2043,16 @@ export function NewSaleView({ onTransactionCreated }: NewSaleViewProps) {
                       <div className="mt-3 pt-2.5 border-t border-slate-800/60 flex items-center justify-between">
                         <div>
                           <span className="text-[10px] uppercase tracking-wider text-slate-500 block">
-                            {game.category === 'COIN_GAME' ? `${game.coinsRequired} Coins required` : 'Standard Rate'}
+                            {game.category === 'COIN_GAME'
+                              ? `${game.coinsRequired} Coins required`
+                              : game.category === 'BOARD_GAME'
+                              ? 'Board Game'
+                              : 'Standard Rate'}
                           </span>
                           <span className="font-bold font-mono text-emerald-400 text-sm">
-                            {formatNaira(game.calculatedPriceKobo)}
+                            {game.category === 'BOARD_GAME' && game.calculatedPriceKobo === 0
+                              ? '₦0.00 (Free)'
+                              : formatNaira(game.calculatedPriceKobo)}
                           </span>
                         </div>
 
